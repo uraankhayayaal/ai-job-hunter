@@ -1,0 +1,20 @@
+{
+  "cycle": {
+    "days": 7
+  },
+  "research": {
+    "target_per_resume": 100,
+    "batch_size": 10,
+    "requirement_layers": 3
+  },
+  "applications": {
+    "top_n_per_resume": 10,
+    "reapply_cooldown_days": 30
+  },
+  "resume": {
+    "manual_boost_cooldown_hours": 7
+  },
+  "stats": {
+    "window_weeks": 3
+  }
+}
