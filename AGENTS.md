@@ -17,6 +17,23 @@
   - `hh-init` — инициализация (первый запуск)
   - `hh-infra` — инфраструктура (Playwright MCP, Xvfb :99, x11vnc, Remmina)
 
+## Субагенты и slash-команды
+**Субагенты** (`.opencode/agents/`, запускает оркестратор):
+- `@hh-scraper` — батчевый парсинг вакансий hh.ru (шаг 2): открывает страницы в своём контексте, извлекает детали (вилка, 3 слоя требований, формат) и возвращает агрегированный JSON. Стоп-правила: ≤2 попытки на закрытие модалки/пагинации; капча → стоп батча + сохранение прогресса + запрос ручного ввода (Xvfb/VNC); закрытие вкладок Playwright после каждой пачки.
+- `@resume-critic` — read-only независимое ревью резюме (шаг 3): критика предложенной версии по требованиям вакансий перед фиксацией новой версии.
+
+**Slash-команды** (`.opencode/commands/`, opencode):
+- `/hh-init` — инициализация (первый запуск): персональные файлы из шаблонов + генерация `data/state.json` и `data/golden_vacancies.json`.
+- `/hh-cycle` — полный недельный цикл по `docs/process.md` с батчевым делегированием парсинга в `@hh-scraper`.
+- `/hh-check` — шаг 1: проверка откликов (приглашения/ответы).
+- `/hh-apply` — проведение откликов по сигналу (обязательный `scripts/guard_check.py` перед откликом).
+
+**`data/state.json`** — реестр уже обработанных URL/ID вакансий для инкрементального обхода:
+- Структура: `{version, updated, processed: {R1: [id...], R2: [id...]}}`.
+- `@hh-scraper` читает его перед поиском и пропускает уже обработанные ID (обходит только новые вакансии).
+- Обновляется после каждой успешной пачки (добавить обработанные ID + `updated`).
+- Персональный (в `.gitignore`); создаётся из `data/state.example.json` при `hh-init`; не редактировать вручную вне процесса.
+
 ## Недельный цикл
 | Фаза | Когда | Что делать |
 |---|---|---|
@@ -26,6 +43,7 @@
 | 4. Новый цикл | — | Повтор с фазы 1 |
 
 ## Критичные правила
+- **Делегирование тяжёлого парсинга:** основной агент **не читает десятки страниц hh.ru напрямую в своём контексте** — батчевый поиск вакансий (шаг 2) делегируется сабагенту `@hh-scraper` (пачки по `research.batch_size` из `config.json`), а независимое ревью резюме (шаг 3) — сабагенту `@resume-critic`. Оркестратор работает только с агрегированными JSON-сводками (`--json`).
 - **Осторожные и выборочные отклики:** вакансий не так много — откликаться только на релевантные, не всё подряд.
 - **Повторный отклик — только спустя 1 месяц** (дата фиксируется в поле `повтор_не_ранее` в CSV).
 - **Исключённые компании (из профиля):** перед выбором на отклик и перед самим откликом сверять компанию со списком «Исключённые компании» в `data/PROFILE.md` — не открывать, не откликаться; резюме скрыты от них.
@@ -80,11 +98,23 @@
 | `scripts/batch_extract.js` | Батч-обход вакансий (run_code_unsafe): открыть список ID и извлечь детали по каждой |
 | `scripts/merge_vacancies.py` | Мерж/дедуп извлечений поиска + флаги KNOWN из CSV |
 | `scripts/analyze_requirements.py` | Анализ динамики требований из `data/vacancies_research.csv`: частоты по слоям, новые требования по месяцам |
+| `scripts/guard_check.py` | Предотклик-проверка: исключённые компании, повторный отклик (кулдаун), лимиты; `--vacancy-id`/`--company`, `--json` (exit 0 = ок, 1 = блок) |
+| `scripts/validate_data.py` | Целостность `data/*.csv` (схема, дубли ключей, даты, URL); `--files <...> --json` (exit 0 = ок, 1 = ошибки) |
+| `scripts/score_resume.py` | Скоринг резюме по требованиям эталонных вакансий; `--resume-text <путь> [--before <путь>] --json` (эталон `data/golden_vacancies.json`) |
+| `data/state.json` | Реестр обработанных ID вакансий (инкрементальный обход). **Персональный** — шаблон: `data/state.example.json` |
+| `data/golden_vacancies.json` | Эталонные вакансии для `score_resume.py`. **Персональный** — шаблон: `data/golden_vacancies.example.json` |
+| `.opencode/opencode.json` | Конфиг оркестратора (permissions) — локальный, без секретов |
+| `.opencode/agents/{hh-scraper,resume-critic}.md` | Субагенты: батчевый парсинг вакансий / read-only ревью резюме |
+| `.opencode/commands/{hh-init,hh-cycle,hh-check,hh-apply}.md` | Slash-команды opencode: инициализация / цикл / проверка откликов / отклики |
+| `.opencode/plugins/hh-guardrails.ts` | Плагин guardrails: `tool.execute.before` → `guard_check.py` (блок отклика), `tool.execute.after` → `validate_data.py` (предупреждение о схеме CSV) |
 
 ## Команды
 - `python3 scripts/stats.py [--date YYYY-MM-DD]` — сгенерировать `data/stats.md` из `data/*.csv` (детерминированно; файл не редактировать вручную).
 - `python3 scripts/analyze_requirements.py` — динамика требований из `data/vacancies_research.csv` (частоты по слоям, новые по месяцам).
 - `python3 scripts/merge_vacancies.py .scratch/vac/*.json` — мерж/дедуп извлечений поиска + флаги KNOWN из CSV.
+- `python3 scripts/guard_check.py --vacancy-id <id> --json` — предотклик-проверка (исключённые компании, кулдаун, лимиты); exit 0 = ок, 1 = блок.
+- `python3 scripts/validate_data.py --files vacancies.csv applications.csv --json` — целостность `data/*.csv`; exit 0 = ок, 1 = ошибки.
+- `python3 scripts/score_resume.py --resume-text <путь> [--before <путь>] --json` — скоринг резюме по эталонным вакансиям.
 - Playwright MCP: `scripts/extract_search.js`, `scripts/extract_vacancy.js` (через `page.evaluate`), `scripts/batch_extract.js` (через `run_code_unsafe`, заполнить `IDS`).
 
 ## Ключевые пути
@@ -96,6 +126,8 @@
 - Резюме: список + история изменений: `data/resumes.md`
 - Журнал циклов: `data/cycles.md`
 - Журнал откликов: `data/applications.csv`
+- Реестр обработанных вакансий (инкрементальный обход): `data/state.json`
+- Эталонные вакансии (для скоринга резюме): `data/golden_vacancies.json`
 - Статистика (генерируется): `data/stats.md` — скрипт `scripts/stats.py`
 - Отчёт по резюме hh.ru: `data/hh-resumes-report.md`
 - Профиль браузера: `/home/ayaal/.pw-mcp-profile`

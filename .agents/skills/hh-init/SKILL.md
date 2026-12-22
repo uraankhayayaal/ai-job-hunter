@@ -11,14 +11,16 @@ description: "Инициализация проекта поиска работ�
 Первый запуск после clone/checkout или когда отсутствуют персональные файлы. Не для запуска цикла — цикл запускается по `docs/process.md`.
 
 ## Алгоритм
-1. **Проверить наличие персональных файлов:** `data/PROFILE.md`, `data/vacancies.csv`, `data/applications.csv`, `data/vacancies_research.csv`, `data/cycles.md`, `data/resumes.md`.
+1. **Проверить наличие персональных файлов:** `data/PROFILE.md`, `data/vacancies.csv`, `data/applications.csv`, `data/vacancies_research.csv`, `data/cycles.md`, `data/resumes.md`, `data/golden_vacancies.json`, `data/state.json`.
 2. **Создать отсутствующие из шаблонов** (существующие НЕ перезаписывать — там данные):
    - `cp data/PROFILE.example.md data/PROFILE.md`
    - `cp data/vacancies.example.csv data/vacancies.csv`
    - `cp data/applications.example.csv data/applications.csv`
    - `cp data/vacancies_research.example.csv data/vacancies_research.csv`
-   - `cp data/cycles.example.md data/cycles.md`
-   - `cp data/resumes.example.md data/resumes.md`
+    - `cp data/cycles.example.md data/cycles.md`
+    - `cp data/resumes.example.md data/resumes.md`
+    - `cp data/golden_vacancies.example.json data/golden_vacancies.json` (эталонные вакансии для `score_resume.py`)
+    - `cp data/state.example.json data/state.json` (реестр обработанных вакансий для инкрементального обхода)
 3. **Заполнить `data/PROFILE.md`** (спросить пользователя):
    - текущая ситуация (работодатель, позиция, зарплата, стек);
    - цели и вилка;

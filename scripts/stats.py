@@ -28,6 +28,7 @@ import csv
 import datetime as dt
 import json
 import os
+import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # корень проекта
 VACANCIES = os.path.join(BASE, "data", "vacancies.csv")
@@ -216,20 +217,45 @@ def render(result, ref):
     return "\n".join(L)
 
 
+def to_json_summary(result, ref):
+    """Компактная машиночитаемая сводка метрик (для --json)."""
+    weeks = {str(i): result["weeks"][i] for i in sorted(result["weeks"])}
+    days = {d.isoformat(): result["days"][d] for d in sorted(result["days"])}
+    return {
+        "window_weeks": WINDOW_WEEKS,
+        "ref": ref.isoformat(),
+        "week_start": result["week_start"].isoformat(),
+        "weeks": weeks,
+        "days": days,
+        "total_apps": sum(w["отклики"] for w in result["weeks"].values()),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description="Генерация data/stats.md из data/*.csv")
     ap.add_argument("--date", help="Дата среза YYYY-MM-DD (по умолчанию сегодня)")
     ap.add_argument("--out", default=os.path.join(BASE, "data", "stats.md"), help="Путь к выходному md")
+    ap.add_argument("--json", action="store_true", help="Вывести компактный JSON-контракт {status,summary,errors} в stdout")
     args = ap.parse_args()
 
-    ref = dt.date.fromisoformat(args.date) if args.date else dt.date.today()
-    result = compute(read_csv(APPLICATIONS), read_csv(VACANCIES), ref)
-    md = render(result, ref)
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
-    with open(args.out, "w", encoding="utf-8") as f:
-        f.write(md)
-    total_apps = sum(w["отклики"] for w in result["weeks"].values())
-    print(f"OK: {args.out} (срез {ref.isoformat()}; откликов в окне {WINDOW_WEEKS} нед.: {total_apps})")
+    try:
+        ref = dt.date.fromisoformat(args.date) if args.date else dt.date.today()
+        result = compute(read_csv(APPLICATIONS), read_csv(VACANCIES), ref)
+        md = render(result, ref)
+        os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(md)
+    except Exception as e:
+        if args.json:
+            print(json.dumps({"status": "error", "summary": {}, "errors": [f"{type(e).__name__}: {e}"]}, ensure_ascii=False))
+            sys.exit(1)
+        raise
+
+    if args.json:
+        print(json.dumps({"status": "ok", "summary": to_json_summary(result, ref), "errors": []}, ensure_ascii=False))
+    else:
+        total_apps = sum(w["отклики"] for w in result["weeks"].values())
+        print(f"OK: {args.out} (срез {ref.isoformat()}; откликов в окне {WINDOW_WEEKS} нед.: {total_apps})")
 
 
 if __name__ == "__main__":

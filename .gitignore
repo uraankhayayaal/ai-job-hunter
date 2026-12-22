@@ -7,3 +7,7 @@ data/*
 # Временные рабочие файлы
 .scratch/
 .playwright-mcp/
+
+# Кэш байткода Python (создаётся при запуске scripts/*.py)
+__pycache__/
+*.pyc
