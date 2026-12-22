@@ -4,70 +4,75 @@
 //   page.evaluate(<содержимое этого файла>)
 // (или вставить в run_code_unsafe). Для батча — scripts/batch_extract.js.
 //
-// Возвращает: {id, title, salary, loc, cond, remote, req, resp}
-//   - salary — самый специфичный элемент с «₽» или «уровень дохода не указано»
-//   - loc/cond — текст после заголовков «Где работать» / «Условия»
-//   - remote — в «Условиях» есть «удалённо»
-//   - req — секция «Требования» (или «Что мы ждём» / «Ожидания»)
-//   - resp — секция «Обязанности» (или «Чем предстоит заниматься»)
+// Извлечение — ТЕКСТОВОЕ (document.body.innerText по строкам), НЕ по элементам:
+//   на текущем SPA hh.ru h1 пустой, заголовки секций не strong/h2–h5,
+//   элементные селекторы (старая версия) возвращают пусто.
 //
-// ВАЖНО: title из h1 ненадёжен (может быть пустым → og:title с суффиксом
-// «в Москве, работа в компании X»). Надёжный заголовок — из поиска (merged.json).
+// Возвращает: {id, title, salary, company, loc, cond, remote, req, resp, offer, skills, captcha}
+//   - title/salary — строки после «Сейчас смотрят N человек»
+//     (зарплата: «уровень дохода не указан» — муж. род, не «не указано»!)
+//   - company — строка после первого «Откликнуться»; если там «Связаться»/пусто
+//     → поле '' (брать компанию из данных поиска)
+//   - loc/cond — текст после «Где работать» / «Условия»
+//   - remote — в «Условиях» или «Что мы предлагаем» есть «удалённо»
+//   - req/resp/offer/skills — секции по заголовкам; заголовки варьируются
+//     (список неполный: встречались «Задачи», «Нам важно», «Мы рассчитываем, что ты»,
+//     «Наши пожелания к кандидату» — ед. ч., «Что мы ожидаем», «Что предлагаем»)
+//     → при пустых req/resp проверить страницу вручную
+//   - captcha — есть ли текст капчи «подтвердите, что вы не робот»
 () => {
   const id = (location.pathname.match(/vacancy\/(\d+)/) || [])[1] || '';
+  const T = (document.body.innerText || '').replace(/[\u200b-\u200d\ufeff]/g, '');
+  const lines = T.split('\n').map(s => s.trim());
+  const findLine = (label, from = 0) => {
+    for (let i = from; i < lines.length; i++) {
+      if (lines[i].replace(/:$/, '') === label) return i;
+    }
+    return -1;
+  };
+  const slice = (a, b) => lines.slice(a, (b !== undefined && b < a) ? undefined : b).join('\n').replace(/\n{2,}/g, '\n').trim();
 
-  // Самый специфичный (короткий) элемент, содержащий зарплату
-  let salary = '', best = Infinity;
-  for (const e of document.querySelectorAll('div,span,p,h1,h2,h3,strong,b')) {
-    const t = (e.textContent || '').trim();
-    if (t && t.length < 150 && t.length < best && /₽|уровень дохода не указано/i.test(t)) {
-      best = t.length;
-      salary = t;
+  let title = '', salary = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (/Сейчас смотрят \d+ человек/.test(lines[i])) {
+      title = lines[i + 1] || '';
+      const sal = lines[i + 2] || '';
+      if (/₽|уровень дохода не указан/i.test(sal)) salary = sal;
+      break;
     }
   }
 
-  // Текст, идущий после заголовка с точным текстом (до следующего H1-H6)
-  const after = (label) => {
-    const h = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,strong'))
-      .find((x) => (x.textContent || '').trim() === label);
-    if (!h) return '';
-    let n = h.nextElementSibling;
-    const out = [];
-    while (n && !/^H[1-6]$/.test(n.tagName)) {
-      out.push((n.textContent || '').trim());
-      n = n.nextElementSibling;
-    }
-    return out.join(' ').replace(/\s+/g, ' ').trim();
-  };
+  const locI = findLine('Где работать');
+  const grafI = findLine('График', locI + 1);
+  const loc = locI >= 0 ? slice(locI + 1, grafI).slice(0, 150) : '';
 
-  // Текст секции по заголовку («Требования», «Обязанности», ...)
-  const section = (label) => {
-    const h = Array.from(document.querySelectorAll('strong,h2,h3,h4,h5'))
-      .find((x) => (x.textContent || '').trim() === label);
-    if (!h) return '';
-    let n = h.nextElementSibling;
-    const out = [];
-    while (n && !/^H[1-6]$/.test(n.tagName)) {
-      out.push((n.textContent || '').trim());
-      n = n.nextElementSibling;
-    }
-    return out.join(' ').replace(/\s+/g, ' ').trim();
-  };
+  const condI = findLine('Условия');
+  const otI = findLine('Откликнуться');
+  const cond = condI >= 0 && otI > condI ? slice(condI + 1, otI).slice(0, 250) : '';
+  let company = otI >= 0 ? (lines[otI + 1] || '').slice(0, 80) : '';
+  if (!company || company === 'Связаться') company = '';
 
-  const loc = after('Где работать');
-  const cond = after('Условия');
-  const req = section('Требования') || section('Что мы ждём') || section('Ожидания');
-  const resp = section('Обязанности') || section('Чем предстоит заниматься');
-  const title = ((document.querySelector('h1') || {}).textContent || '').trim();
+  // Секции ищем после строки компании; каждая режется до ближайшего
+  // известного заголовка (иначе «Условия:» с бенефитами попадёт в req)
+  const fromCo = Math.max(otI, 0);
+  const REQ_LABELS = ['Наши пожелания к кандидатам', 'Наши пожелания к кандидату', 'Требования', 'Что мы ждём', 'Что ждём от вас', 'Ожидания', 'Наши требования', 'Мы рассчитываем, что ты', 'Нам важно', 'Что мы ожидаем'];
+  const RESP_LABELS = ['Чем предстоит заниматься', 'Обязанности', 'Задачи'];
+  const OFFER_LABELS = ['Что мы предлагаем', 'Что предлагаем'];
+  const HEAD_LABELS = [...REQ_LABELS, ...RESP_LABELS, ...OFFER_LABELS, 'Ключевые навыки', 'Условия', 'Где работать', 'График', 'Откликнуться', 'Задайте вопрос работодателю', 'О компании и проекте', 'Основная задача', 'Как организована команда', 'Что считаем результатом работы', 'Как откликнуться'];
+  const headPos = HEAD_LABELS.map(l => findLine(l, fromCo)).filter(i => i > 0).sort((a, b) => a - b);
+  const nextHead = (i) => headPos.find(x => x > i);
 
-  return {
-    id,
-    title: title.slice(0, 200),
-    salary: salary.slice(0, 150),
-    loc: loc.slice(0, 150),
-    cond: cond.slice(0, 300),
-    remote: /удалённо|удаленно/i.test(cond),
-    req: req.slice(0, 1500),
-    resp: resp.slice(0, 1500),
-  };
+  const reqI = REQ_LABELS.map(l => findLine(l, fromCo)).filter(i => i > 0).sort((a, b) => a - b)[0] ?? -1;
+  const respI = RESP_LABELS.map(l => findLine(l, fromCo)).filter(i => i > 0).sort((a, b) => a - b)[0] ?? -1;
+  const offerI = OFFER_LABELS.map(l => findLine(l, fromCo)).filter(i => i > 0).sort((a, b) => a - b)[0] ?? -1;
+  const skillsI = findLine('Ключевые навыки', fromCo);
+
+  const req = reqI > 0 ? slice(reqI + 1, nextHead(reqI)).slice(0, 1200) : '';
+  const resp = respI > 0 ? slice(respI + 1, nextHead(respI)).slice(0, 600) : '';
+  const offer = offerI > 0 ? slice(offerI + 1, nextHead(offerI)).slice(0, 400) : '';
+  const skills = skillsI > 0 ? slice(skillsI + 1, nextHead(skillsI)).slice(0, 300) : '';
+
+  const remote = /удалённо|удаленно/i.test(cond + ' ' + offer);
+  const captcha = /подтвердите, что вы не робот/i.test(T);
+  return { id, title: title.slice(0, 150), salary: salary.slice(0, 120), company, loc, cond, remote, req, resp, offer, skills, captcha };
 }
