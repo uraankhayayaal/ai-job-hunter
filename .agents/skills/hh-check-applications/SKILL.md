@@ -15,6 +15,7 @@ description: "Проверка откликов на hh.ru — новые при
 - Браузер (Playwright MCP) залогинен в hh.ru (профиль `~/.pw-mcp-profile`, VNC `DISPLAY=:99`).
 - `data/applications.csv` — журнал откликов; `data/cycles.md` — последний проход (критерий «новое»).
 - Резюме: **R1** (AI-направление), **R2** (PHP/Backend-направление) — хэши и названия — в `data/PROFILE.md` (секция «Резюме»).
+- Скрипты: `scripts/extract_negotiations.js`, `scripts/sync_negotiations.py`.
 
 ## Алгоритм
 1. Открыть `https://hh.ru/applicant/negotiations` («Отклики и приглашения»).
@@ -25,11 +26,11 @@ description: "Проверка откликов на hh.ru — новые при
    У каждой записи: вакансия + ID (`/vacancy/{id}`), компания, дата.
 4. Открыть **«Чаты»** (шапка) — приглашения часто приходят туда, даже без смены статуса в ленте.
    В чатах бывают кнопки quick-reply (screening-вопросы) — не отвечать без пользователя (правила — в скилле `hh-apply`).
-5. По каждому новому событию:
-   - определить резюме (R1/R2) по `data/applications.csv` (строка по `вакансия_id`);
-   - обновить `статус` в `data/vacancies.csv` (ключ `id`+`резюме`) и `статус`/`примечания` в `data/applications.csv`;
-    - статусы: `приглашение`, `собеседование`, `отказ`; старые исходы вне окна статистики (3 недели, `config.json`: `stats.window_weeks`) — только в `data/cycles.md`, в CSV не добавлять.
-6. Сообщить пользователю: что нового по R1/R2, что требует действий (интервью, вопросы).
+5. **Извлечение ленты (все страницы):** на каждой странице выполнить `scripts/extract_negotiations.js` (Playwright MCP, `page.evaluate`) → `.scratch/vac/negotiations_p{N}.json` (JSON `{url, page, total, tabs, items, chats}`).
+6. **Синхронизация статусов (детерминированно):** `python3 scripts/sync_negotiations.py --files .scratch/vac/negotiations_p*.json --json` — скрипт сам определяет резюме (R1/R2) по `вакансия_id` из `data/applications.csv` и обновляет `статус` в `data/vacancies.csv` (ключ `id`+`резюме`) + `статус`/`примечания` в `data/applications.csv` (forward-only по рангам из `storage.py`; `--dry-run` — предпросмотр без записи).
+   - Статусы: `приглашение`, `собеседование`, `отказ`; старые исходы вне окна статистики (3 недели, `config.json`: `stats.window_weeks`) — только в `data/cycles.md`, в CSV не добавлять.
+   - `unmatched` в JSON-выводе — вакансии из ленты без строки в `data/applications.csv` (отклик сделан не через hh или строка потеряна) — разобрать вручную.
+7. Сообщить пользователю: что нового по R1/R2, что требует действий (интервью, вопросы).
 
 ## Стоп-правила (guardrails)
 - **Максимум 2 попытки** на переход по пагинации ленты — не зацикливаться.
@@ -43,6 +44,6 @@ description: "Проверка откликов на hh.ru — новые при
 - Читать accessibility-снапшоты, не скриншоты.
 
 ## Результат
-- Обновлённые `data/vacancies.csv`, `data/applications.csv`.
+- Обновлённые `data/vacancies.csv`, `data/applications.csv` (через `sync_negotiations.py`).
 - Отчёт пользователю по R1/R2: новые приглашения/ответы, что требует действия.
 - Фиксация в `data/cycles.md` — на шаге 4 цикла (формат блока — в `docs/process.md`).

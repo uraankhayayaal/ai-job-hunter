@@ -19,7 +19,7 @@
 
 ## Субагенты и slash-команды
 **Субагенты** (`.opencode/agents/`, запускает оркестратор):
-- `@hh-scraper` — батчевый парсинг вакансий hh.ru (шаг 2): открывает страницы в своём контексте, извлекает детали (вилка, 3 слоя требований, формат) и возвращает агрегированный JSON. Стоп-правила: ≤2 попытки на закрытие модалки/пагинации; капча → стоп батча + сохранение прогресса + запрос ручного ввода (Xvfb/VNC); закрытие вкладок Playwright после каждой пачки.
+- `@hh-scraper` — батчевый парсинг вакансий hh.ru (шаг 2): открывает страницы в своём контексте, извлекает детали (вилка, 3 слоя требований, формат) и возвращает агрегированный JSON. Стоп-правила: ≤2 попытки на закрытие модалки/пагинации; капча → стоп батча + сохранение прогресса + запрос ручного ввода (Xvfb/VNC); закрытие вкладок Playwright после каждой пачки. Фолбэк для детерминированного HTTP-пути (`scripts/fetch_hh.py`) при капче/ошибках.
 - `@resume-critic` — read-only независимое ревью резюме (шаг 3): критика предложенной версии по требованиям вакансий перед фиксацией новой версии.
 
 **Slash-команды** (`.opencode/commands/`, opencode):
@@ -44,6 +44,7 @@
 
 ## Критичные правила
 - **Делегирование тяжёлого парсинга:** основной агент **не читает десятки страниц hh.ru напрямую в своём контексте** — батчевый поиск вакансий (шаг 2) делегируется сабагенту `@hh-scraper` (пачки по `research.batch_size` из `config.json`), а независимое ревью резюме (шаг 3) — сабагенту `@resume-critic`. Оркестратор работает только с агрегированными JSON-сводками (`--json`).
+- **Детерминированный пайплайн (основной путь):** шаг 1 — `scripts/extract_negotiations.js` → `scripts/sync_negotiations.py` (статусы откликов, forward-only по рангам из `storage.py`); шаг 2 — `scripts/pipeline.py` (триаж + пул + очередь) → `scripts/fetch_hh.py` (детали через HTTP, без браузера; капча → exit 2) → классификация LLM → `scripts/apply_triage.py --classified` (research); отклик — `scripts/guard_check.py` (проверка) + `scripts/record_apply.py` (фиксация в CSV). Браузер и `@hh-scraper` — фолбэк при капче и ошибках HTTP.
 - **Осторожные и выборочные отклики:** вакансий не так много — откликаться только на релевантные, не всё подряд.
 - **Повторный отклик — только спустя 1 месяц** (дата фиксируется в поле `повтор_не_ранее` в CSV).
 - **Исключённые компании (из профиля):** перед выбором на отклик и перед самим откликом сверять компанию со списком «Исключённые компании» в `data/PROFILE.md` — не открывать, не откликаться; резюме скрыты от них.
@@ -92,11 +93,21 @@
 | `data/hh-resumes-report.md` | Отчёт по состоянию резюме (базовый). **Персональный** |
 | `data/resume-audit.md` | Аудит резюме + согласованный план правок. **Персональный** |
 | `.gitignore` | Персональные данные (`data/PROFILE.md`, `data/*.csv`, `data/*.md`) и временные файлы (`.scratch/`, `.playwright-mcp/`) — не коммитить |
+| `scripts/storage.py` | Базовый слой для `data/*.csv`/`state.json`/`PROFILE.md`: атомарная запись, единые ранги статусов, `advance_status` (forward-only) |
+| `scripts/hh_text.py` | HTML→строки, парсинг деталей вакансии (stdlib) |
+| `scripts/fetch_hh.py` | HTTP-сбор деталей вакансий без браузера: `--queue <triage_{resume}.json>`/`--details <id...>`, `--json`; выход `details_r{N}_*.json`; капча → exit 2 |
+| `scripts/triage_vacancies.py` | Детерминированный пре-фильтр поиска: скоринг кандидатов, `fetch_queue` → `triage_{resume}.json`; `--resume R1\|R2\|both --json` |
+| `scripts/apply_triage.py` | Применение триажа/классификации к CSV: фаза пул (всегда) / research (`--classified PATH` — JSON-массив `{id, req_common, req_key, req_niche, relevance, important, top10}`) |
+| `scripts/pipeline.py` | Оркестрация шага 2: поиск → триаж → пул → очередь; `--resume R1\|R2\|both --json` |
+| `scripts/sync_negotiations.py` | Шаг 1: синхронизация статусов откликов из negotiations (`--files <negotiations_p*.json> --json`; forward-only; чаты — только отчёт) |
+| `scripts/record_apply.py` | Фиксация отклика в CSV: guard → `applications.csv` (статус=отправлен) → `vacancies.csv` (статус=отклик, `повтор_не_ранее`); `--vacancy-id --resume R1\|R2 --json` |
+| `scripts/extract_negotiations.js` | Извлечение ленты negotiations (Playwright MCP, `page.evaluate`) → JSON `{url, page, total, tabs, items, chats}` |
+| `scripts/test_*.py` | Детерминированные тесты (stdlib): `test_storage.py`, `test_hh_text.py`, `test_triage.py`, `test_sync_negotiations.py`, `test_record_apply.py`, `test_pipeline.py` |
 | `scripts/stats.py` | Детерминированный генератор `data/stats.md` из `data/*.csv` |
 | `scripts/extract_search.js` | Извлечение страницы поиска «вакансии по резюме» (Playwright MCP, `page.evaluate`) → JSON `{page, resume, total, items}` |
 | `scripts/extract_vacancy.js` | Извлечение деталей вакансии (Playwright MCP): вилка, локация, условия, remote, требования, обязанности |
-| `scripts/batch_extract.js` | Батч-обход вакансий (run_code_unsafe): открыть список ID и извлечь детали по каждой |
-| `scripts/merge_vacancies.py` | Мерж/дедуп извлечений поиска + флаги KNOWN из CSV |
+| `scripts/batch_extract.js` | Батч-обход вакансий (run_code_unsafe): открыть список ID и извлечь детали по каждой (фолбэк для `fetch_hh.py`) |
+| `scripts/merge_vacancies.py` | Мерж/дедуп извлечений поиска + флаги KNOWN из CSV (альтернатива `pipeline.py`) |
 | `scripts/analyze_requirements.py` | Анализ динамики требований из `data/vacancies_research.csv`: частоты по слоям, новые требования по месяцам |
 | `scripts/guard_check.py` | Предотклик-проверка: исключённые компании, повторный отклик (кулдаун), лимиты; `--vacancy-id`/`--company`, `--json` (exit 0 = ок, 1 = блок) |
 | `scripts/validate_data.py` | Целостность `data/*.csv` (схема, дубли ключей, даты, URL); `--files <...> --json` (exit 0 = ок, 1 = ошибки) |
@@ -114,8 +125,14 @@
 - `python3 scripts/merge_vacancies.py .scratch/vac/*.json` — мерж/дедуп извлечений поиска + флаги KNOWN из CSV.
 - `python3 scripts/guard_check.py --vacancy-id <id> --json` — предотклик-проверка (исключённые компании, кулдаун, лимиты); exit 0 = ок, 1 = блок.
 - `python3 scripts/validate_data.py --files vacancies.csv applications.csv --json` — целостность `data/*.csv`; exit 0 = ок, 1 = ошибки.
-- `python3 scripts/score_resume.py --resume-text <путь> [--before <путь>] --json` — скоринг резюме по эталонным вакансиям.
-- Playwright MCP: `scripts/extract_search.js`, `scripts/extract_vacancy.js` (через `page.evaluate`), `scripts/batch_extract.js` (через `run_code_unsafe`, заполнить `IDS`).
+- `python3 scripts/score_resume.py --resume-text <путь> [--before <путь>] --json` — скоринг резюме по требованиям эталонных вакансий.
+- `python3 scripts/pipeline.py --resume both --json` — шаг 2: триаж поиска + пул в `data/vacancies.csv` + очередь `fetch_queue` → `.scratch/vac/triage_{resume}.json` (без браузера).
+- `python3 scripts/fetch_hh.py --queue .scratch/vac/triage_r1.json --json` — HTTP-сбор деталей по очереди (капча → exit 2 → решить вручную через VNC и повторить).
+- `python3 scripts/apply_triage.py --resume R1 --json` — фаза пул; `--classified PATH` — фаза research по классификации LLM.
+- `python3 scripts/sync_negotiations.py --files .scratch/vac/negotiations_p*.json --json` — шаг 1: синхронизация статусов откликов (forward-only).
+- `python3 scripts/record_apply.py --vacancy-id <id> --resume R1 --json` — фиксация отклика (guard → applications → vacancies).
+- Тесты: `python3 scripts/test_storage.py`, `python3 scripts/test_hh_text.py`, `python3 scripts/test_triage.py`, `python3 scripts/test_sync_negotiations.py`, `python3 scripts/test_record_apply.py`, `python3 scripts/test_pipeline.py`.
+- Playwright MCP: `scripts/extract_search.js`, `scripts/extract_vacancy.js` (через `page.evaluate`), `scripts/batch_extract.js` (через `run_code_unsafe`, заполнить `IDS`), `scripts/extract_negotiations.js` (лента negotiations).
 
 ## Ключевые пути
 - **Точка входа — процесс запуска цикла:** `docs/process.md`

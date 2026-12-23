@@ -16,5 +16,25 @@
   },
   "stats": {
     "window_weeks": 3
+  },
+  "fetch": {
+    "delay_min": 1.5,
+    "delay_max": 2.5,
+    "timeout": 25,
+    "batch": 10,
+    "max_per_run": 100
+  },
+  "triage": {
+    "max_fetch_queue": 50,
+    "keywords": {
+      "R1": {
+        "strong": ["ai", "llm", "агент", "agentic", "mcp", "rag", "gpt", "нейросет", "machine learning", "ml", "python", "golang", "go"],
+        "medium": ["backend", "kafka", "redis", "docker", "kubernetes", "postgres", "инженер"]
+      },
+      "R2": {
+        "strong": ["php", "laravel", "golang", "go", "postgresql", "mysql", "backend"],
+        "medium": ["python", "kafka", "redis", "docker", "kubernetes", "микросервис", "symfony", "yii", "инженер"]
+      }
+    }
   }
 }
