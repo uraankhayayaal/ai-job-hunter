@@ -24,11 +24,11 @@
 | `hh-apply` | проведение откликов по сигналу |
 | `hh-resume-edit` | шаг 3: анализ и правка резюме |
 | `hh-cycle-report` | шаг 4: подведение итогов цикла, журналы, статистика |
-| `hh-infra` | инфраструктура: диагностика/восстановление окружения (Playwright MCP, Xvfb :99, x11vnc, Remmina) |
+| `hh-infra` | инфраструктура: диагностика/восстановление окружения (браузер CDP :9222, Xvfb :99, x11vnc, Remmina) |
 
 ## Пререквизиты
 - Параметры процесса — `config.json` (100 вакансий на исследование, топ-10 на отклик, период цикла 7 дней, кулдаун повторного отклика 30 дней, окно статистики 3 недели).
-- Браузер Playwright MCP залогинен в hh.ru (профиль `/home/ayaal/.pw-mcp-profile`, `DISPLAY=:99`).
+- Браузер: Chromium с CDP `:9222` (systemd user-юнит `hh-browser.service`, профиль `/home/ayaal/.pw-mcp-profile`, `DISPLAY=:99`); Playwright MCP подключается через `--cdp-endpoint http://localhost:9222` (к тому же браузеру, не запускает свой); залогинен в hh.ru.
 - Резюме: **R1** — целевое резюме (AI-направление); **R2** — альтернативное (PHP/Backend-направление). Хэши, названия, желаемый доход, анонимность — в `data/PROFILE.md` (секция «Резюме»).
 - Работодатель вне игры: текущий работодатель (см. `data/PROFILE.md`, «Исключённые компании») — не открывать, не откликаться.
 - Локальная БД вакансий: `data/vacancies.csv` (колонка `резюме`, ключ `id`+`резюме` — одна строка на пару «вакансия × резюме»), лог исследований: `data/vacancies_research.csv` (append-only, для динамики требований).
@@ -46,9 +46,9 @@
 ## Шаг 2. Проверить новые вакансии (поиск + детерминированный пайплайн)
 **Цель:** для каждого резюме исследовать не менее 100 вакансий, сохранить весь пул в `data/vacancies.csv`, извлечь требования в 3 слоях по каждой открытой вакансии (лог `data/vacancies_research.csv`) и выделить топ-10 для отклика.
 **Как (детерминированный путь, основной):** см. скилл `hh-vacancy-search`.
-1. Поиск по резюме (браузер): `scripts/extract_search.js` (Playwright MCP, `page.evaluate`) → `.scratch/vac/r{N}_p{M}.json` (строчный префикс `r1_`/`r2_`), пока не наберётся 100+ уникальных вакансий на резюме (или пока не исчерпан пул).
+1. Поиск по резюме (браузер): `scripts/extract_search.js` (Playwright MCP, `page.evaluate`) → `.scratch/vac/r{N}_p{M}.json` (строчный префикс `r1_`/`r2_`). После каждой страницы — early exit: `python3 scripts/known_check.py --resume R1 --file .scratch/vac/r1_p{M}.json --json` (exit 10 = большинство ID уже в `state.json` → стоп пагинации). Идти по страницам, пока не наберётся 100+ уникальных вакансий на резюме (или пока не исчерпан пул, или пока не сработал early exit).
 2. Триаж + пул + очередь: `python3 scripts/pipeline.py --resume both --json` — мерж/дедуп, скоринг кандидатов, весь пул в `data/vacancies.csv` (`статус=не просмотрена`; исключённые компании → `отсеяна_авто` + пометка в `state.json`), очередь `fetch_queue` → `.scratch/vac/triage_{resume}.json`.
-3. Детали кандидатов (HTTP, без браузера): `python3 scripts/fetch_hh.py --queue .scratch/vac/triage_r1.json --json` (и r2) → `.scratch/vac/details_r{N}_*.json`. Капча → exit 2: решить вручную (Remmina/VNC) и повторить; систематические ошибки HTTP → фолбэк на браузер (`scripts/batch_extract.js` / сабагент `@hh-scraper`).
+3. Детали кандидатов (HTTP, без браузера, конкурентно asyncio/httpx): `python3 scripts/fetch_hh.py --queue .scratch/vac/triage_r1.json --json` (и r2; конкурентность `fetch.concurrency`, джиттер `fetch.jitter_max` из `config.json`) → `.scratch/vac/details_r{N}_*.json`. Капча → exit 2: решить вручную (Remmina/VNC) и повторить; систематические ошибки HTTP → фолбэк на браузер (`scripts/batch_extract.js` / сабагент `@hh-scraper`).
 4. Классификация (LLM): по деталям — 3 слоя требований, релевантность, важное, `топ10` → JSON-массив `{id, req_common, req_key, req_niche, relevance, important, top10}` → `python3 scripts/apply_triage.py --resume R1 --classified PATH --json` (фаза research: `исследовано`, 3 слоя, `статус=проанализирована`, допись в `data/vacancies_research.csv`; вилка/формат/компания берутся из деталей, не из вывода LLM).
 5. Целостность: `python3 scripts/validate_data.py --files vacancies.csv vacancies_research.csv --json` (при `invalid` — чинить и повторять).
 6. Топ-10 на резюме — предложить пользователю для откликов (скилл `hh-apply`); не откликаться самостоятельно.
@@ -59,7 +59,7 @@
 
 ## Проведение откликов (по сигналу пользователя)
 **Цель:** сделать выборочный отклик на релевантную вакансию с нужным резюме.
-**Как:** см. скилл `hh-apply` — выбрать вакансию+резюме по одобрению, обязательная предотклик-проверка `python3 scripts/guard_check.py --vacancy-id <id> --company <компания> --json` (exit 1 = блок), открыть `/vacancy/{id}`, «Откликнуться» с кастомизацией, фиксация `python3 scripts/record_apply.py --vacancy-id <id> --resume R1 --json` (guard → `data/applications.csv` + `data/vacancies.csv`).
+**Как:** см. скилл `hh-apply` — выбрать вакансию+резюме по одобрению, затем `python3 scripts/cdp_actions.py apply --id <id> --resume R1 --letter <письмо> --hypothesis <h> --customization <c>` (CDP :9222: встроенный guard_check → открыть `/vacancy/{id}` → «Откликнуться» → выбрать резюме → письмо → сабмит → верификация → запись в `data/applications.csv` + `data/vacancies.csv`; exit 2 = капча → решить через VNC и повторить). Screening-вопросы (если есть) — вручную в CDP-браузере (Playwright MCP), по «Фактам об опыте» в `data/PROFILE.md`. Фолбэк: `python3 scripts/guard_check.py --vacancy-id <id> --company <компания> --json` (exit 1 = блок) + браузер + `python3 scripts/record_apply.py --vacancy-id <id> --resume R1 --json`.
 
 ---
 

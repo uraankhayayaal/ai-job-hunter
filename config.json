@@ -18,11 +18,16 @@
     "window_weeks": 3
   },
   "fetch": {
+    "concurrency": 5,
+    "jitter_max": 0.5,
     "delay_min": 1.5,
     "delay_max": 2.5,
     "timeout": 25,
     "batch": 10,
     "max_per_run": 100
+  },
+  "search": {
+    "early_exit_known_threshold": 15
   },
   "triage": {
     "max_fetch_queue": 50,
