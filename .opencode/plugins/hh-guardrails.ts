@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-// Browser tools that can lead to sending an application (отклик) on a vacancy page.
+// Браузерные инструменты, способные привести к отправке отклика (отклик) на вакансии.
 const APPLY_TOOLS = new Set([
   "playwright_browser_click",
   "playwright_browser_type",
@@ -12,10 +12,10 @@ const APPLY_TOOLS = new Set([
   "playwright_browser_run_code_unsafe",
 ]);
 
-// Case-insensitive markers that a browser action is about to submit an application.
+// Маркеры (регистронезависимо), что браузерное действие связано с отправкой отклика.
 const APPLY_MARKERS = ["отклик", "apply", "отправить", "submit", "сопроводитель", "cover letter"];
 
-// data/*.csv files with a known schema in scripts/validate_data.py.
+// Файлы data/*.csv с известной схемой в scripts/validate_data.py.
 const KNOWN_CSV = new Set(["vacancies.csv", "applications.csv", "vacancies_research.csv"]);
 
 function applyIntent(args: unknown): boolean {
@@ -29,6 +29,18 @@ function applyIntent(args: unknown): boolean {
   }
   const hay = parts.join(" ").toLowerCase();
   return APPLY_MARKERS.some((m) => hay.includes(m));
+}
+
+// Извлекает id вакансии из инлайн-кода Playwright (run_code_unsafe):
+// скрипт сам навигирует на hh.ru/vacancy/{id} (page.goto), поэтому треккинг
+// сессии через playwright_browser_navigate его не видит.
+function vacancyIdFromCode(code: string): string | null {
+  // Прямой URL: https://hh.ru/vacancy/140981043
+  let m = code.match(/hh\.ru\/vacancy\/(\d{6,})/);
+  if (m) return m[1];
+  // Переменная: const VACANCY_ID = 140981043 (паттерн scripts/apply_vacancy.js)
+  m = code.match(/VACANCY_ID\s*=\s*["']?(\d{6,})/);
+  return m ? m[1] : null;
 }
 
 function runPy(base: string, script: string, args: string[]) {
@@ -58,7 +70,7 @@ export const HhGuardrails: Plugin = async ({ worktree, directory }) => {
     "tool.execute.before": async (input, output) => {
       const args = (output.args ?? {}) as Record<string, unknown>;
 
-      // Track the current vacancy per session from navigation to hh.ru/vacancy/{id}.
+      // Трекинг текущей вакансии по сессии из навигаций на hh.ru/vacancy/{id}.
       if (input.tool === "playwright_browser_navigate") {
         const url = typeof args.url === "string" ? args.url : "";
         const m = url.match(/hh\.ru\/vacancy\/(\d+)/);
@@ -67,12 +79,17 @@ export const HhGuardrails: Plugin = async ({ worktree, directory }) => {
         return;
       }
 
-      const vacancyId = vacancyBySession.get(input.sessionID);
-      if (!vacancyId || !APPLY_TOOLS.has(input.tool) || !applyIntent(args)) return;
+      if (!APPLY_TOOLS.has(input.tool) || !applyIntent(args)) return;
+
+      // run_code_unsafe: id вакансии живёт в самом коде (page.goto на
+      // hh.ru/vacancy/{id} внутри скрипта) — предпочитаем его над id сессии.
+      const fromCode = typeof args.code === "string" ? vacancyIdFromCode(args.code) : null;
+      const vacancyId = fromCode ?? vacancyBySession.get(input.sessionID);
+      if (!vacancyId) return;
 
       const r = runPy(base, "scripts/guard_check.py", ["--vacancy-id", vacancyId, "--json"]);
       const j = asJson(r.stdout);
-      if (r.ok && r.exitCode === 0) return; // allowed
+      if (r.ok && r.exitCode === 0) return; // разрешено
 
       if (j && j.status === "blocked") {
         const checks = (j.summary?.checks ?? {}) as Record<
@@ -90,9 +107,9 @@ export const HhGuardrails: Plugin = async ({ worktree, directory }) => {
         );
       }
 
-      // The guard could not make a definitive call (script error / unexpected status).
-      // Fail open but warn: the hh-apply skill already requires running guard_check.py
-      // manually before applying, so the primary defense stays intact.
+      // Guard не смог вынести вердикт (ошибка скрипта / неожиданный статус).
+      // Fail open, но с предупреждением: скилл hh-apply и так требует запустить
+      // guard_check.py вручную перед откликом, основная защита не нарушена.
       console.warn(
         `[hh-guardrails] guard_check.py не вынес вердикт (exit=${r.exitCode}); плагин не блокирует. ` +
           `Проверь вручную: python3 scripts/guard_check.py --vacancy-id ${vacancyId} --json`,
@@ -111,7 +128,7 @@ export const HhGuardrails: Plugin = async ({ worktree, directory }) => {
 
       const r = runPy(base, "scripts/validate_data.py", ["--files", fname, "--json"]);
       const j = asJson(r.stdout);
-      if (r.ok && r.exitCode === 0) return; // valid
+      if (r.ok && r.exitCode === 0) return; // валидно
 
       const detail = j
         ? `${j.status}: ${[...(j.errors ?? []), ...(j.warnings ?? [])].join("; ")}`

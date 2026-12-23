@@ -11,15 +11,13 @@
 // БЕЗОПАСНОСТЬ: платные диалоги продвижения (текст с ₽/заказать/купить/оплат/тариф)
 // НЕ подтверждаются — вернуть {paid_dialog: true} и сообщить пользователю.
 //
-// Возвращает: [{hash, ok, evidence, confirmed, paid_dialog, cooldown, buttons, error}]
+// Возвращает: [{hash, ok, evidence, confirmed, confirmScope, paid_dialog, cooldown, buttons, error}]
 //   - evidence — текст подтверждения после клика;
 //   - cooldown — строка про последнее/следующее поднятие (если найдена);
 //   - buttons — подписи кнопок (диагностика при ok=false).
 // Стоп-правила: captcha → остановка + Remmina; закрыть вкладки после операции.
 async (page) => {
   const HASHES = [/* например: '862b379cff112731e60039ed1f6448414f3474' (R1), '97f043c5ff0df6cb0a0039ed1f37467a694e70' (R2) */];
-
-  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 
   const out = [];
   for (const hash of HASHES) {
@@ -31,8 +29,9 @@ async (page) => {
         const T = document.body.innerText || '';
         const captcha = /подтвердите, что вы не робот|капча/i.test(T);
         const cdLine = (T.split('\n').find(l => /поднят|продвижен/i.test(l)) || '').slice(0, 160);
+        const vis = e => { const rc = e.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; };
         const btns = [...document.querySelectorAll('button')]
-          .map(b => ({ t: norm(b.textContent), d: b.disabled, v: b.offsetParent !== null }))
+          .map(b => ({ t: norm(b.textContent), d: b.disabled, v: vis(b) }))
           .filter(b => b.t).slice(0, 30);
         return { captcha, cooldown: cdLine, btns };
       });
@@ -52,16 +51,39 @@ async (page) => {
       if (!clicked) { out.push({ hash, ok: false, reason: 'click failed' }); continue; }
       await page.waitForTimeout(1500);
 
-      // Подтверждение диалога — только если это НЕ платное продвижение
+      // Подтверждение диалога — только если это НЕ платное продвижение.
+      // Кнопка ищется сначала внутри модального окна (внутренняя → внешняя);
+      // если окно не найдено — весь document. Платные маркеры проверяются
+      // и по тексту окна, и по хвосту страницы (консервативно: сомнение = стоп).
       const conf = await page.evaluate(() => {
         const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
         const T = document.body.innerText || '';
-        const modal = T.slice(-800);
-        if (/₽|заказать|купить|оплат|тариф/i.test(modal)) return { paid: true, text: norm(modal).slice(0, 300) };
-        const btns = [...document.querySelectorAll('button')].filter(b => b.offsetParent !== null && !b.disabled);
-        const b = btns.reverse().find(x => /поднять|подтвердить/i.test(norm(x.textContent)));
-        if (b) { b.click(); return { clicked: norm(b.textContent) }; }
-        return {};
+        const vis = e => { const rc = e.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; };
+        const modalSet = new Set();
+        document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]').forEach(e => modalSet.add(e));
+        document.querySelectorAll('div, section').forEach(e => {
+          const c = typeof e.className === 'string' ? e.className : '';
+          if (/modal|dialog|popup/i.test(c)) modalSet.add(e);
+        });
+        const modals = [...modalSet].filter(vis).reverse(); // внутренняя первая
+        const modalText = modals.length ? norm(modals[0].innerText || '').slice(-800) : '';
+        const tail = norm(T).slice(-800);
+        const checkText = modalText ? modalText + ' ' + tail : tail;
+        if (/₽|заказать|купить|оплат|тариф/i.test(checkText)) {
+          return { paid: true, text: norm(checkText).slice(0, 300) };
+        }
+        const isBtn = b => vis(b) && !b.disabled;
+        const matches = x => /поднять|подтвердить/i.test(norm(x.textContent));
+        for (const m of modals) {
+          const btns = [...m.querySelectorAll('button')].filter(isBtn);
+          const b = btns.reverse().find(matches);
+          if (b) { b.click(); return { clicked: norm(b.textContent), scope: 'modal' }; }
+        }
+        if (modals.length) return { clicked: '', scope: 'modal' }; // окно есть, кнопки нет — не кликать document
+        const btns = [...document.querySelectorAll('button')].filter(isBtn);
+        const b = btns.reverse().find(matches);
+        if (b) { b.click(); return { clicked: norm(b.textContent), scope: 'document' }; }
+        return { clicked: '', scope: 'none' };
       });
       if (conf.paid) { out.push({ hash, ok: false, paid_dialog: true, paid_text: conf.text }); continue; }
       await page.waitForTimeout(1500);
@@ -75,7 +97,7 @@ async (page) => {
         const l = T.split('\n').find(l => /следующее поднятие|следующее ручное/i.test(l));
         return l ? norm(l).slice(0, 160) : '';
       });
-      out.push({ hash, ok: !!ev, evidence: ev, confirmed: conf.clicked || '' });
+      out.push({ hash, ok: !!ev, evidence: ev, confirmed: conf.clicked || '', confirmScope: conf.scope || '' });
     } catch (e) {
       out.push({ hash, error: String(e).slice(0, 120) });
     }
