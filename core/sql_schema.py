@@ -131,6 +131,8 @@ resumes = Table(
     Column("resume_hash", String(128)),
     Column("keywords", JSON()),
     Column("title", Text()),
+    Column("visibility", String(32)),
+    Column("last_boosted_at", DateTime(timezone=True)),
     Column("updated_at", DateTime(timezone=True),
            server_default=func.now(), onupdate=func.now()),
 )
@@ -213,6 +215,19 @@ llm_usage = Table(
            server_default=func.now(), onupdate=func.now()),
 )
 
+# --- Настройки пользователя (этап 3, Task 2): вилка, ключевые слова триажа,
+# тумблеры источников. Пер-строчные параметры процесса (per-user override
+# общего config.json).
+user_settings = Table(
+    "user_settings", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("salary_range", Text()),
+    Column("triage_keywords", JSON()),
+    Column("sources", JSON()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -228,4 +243,5 @@ __all__ = [
     "job_events",
     "user_llm",
     "llm_usage",
+    "user_settings",
 ]

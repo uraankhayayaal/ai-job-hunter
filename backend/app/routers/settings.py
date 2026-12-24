@@ -17,7 +17,7 @@ from backend.app.llm_gateway import (
     save_settings,
     test_connection,
 )
-from backend.app.schemas.data import LLMSettingsUpdate, LLMTestRequest
+from backend.app.schemas.data import LLMSettingsUpdate, LLMTestRequest, SettingsUpdate
 from core.llm.crypto import CryptoError, decrypt_key
 from core.storage.sql import SqlStorage
 
@@ -85,3 +85,29 @@ def test_llm(
         model=model,
         api_key=api_key,
     )
+
+
+# ------------------------------------------------------------- настройки процесса
+@router.get("/preferences")
+def get_preferences(storage: SqlStorage = Depends(get_user_storage)) -> dict:
+    """Настройки процесса: вилка, ключевые слова триажа, источники."""
+    return storage.load_user_settings()
+
+
+@router.put("/preferences")
+def update_preferences(
+    body: SettingsUpdate,
+    storage: SqlStorage = Depends(get_user_storage),
+) -> dict:
+    """Обновить настройки процесса (None-поля сохраняют текущие значения)."""
+    current = storage.load_user_settings()
+    salary_range = (
+        current["salary_range"] if body.salary_range is None else body.salary_range
+    )
+    triage_keywords = (
+        current["triage_keywords"]
+        if body.triage_keywords is None
+        else body.triage_keywords
+    )
+    sources = current["sources"] if body.sources is None else body.sources
+    return storage.save_user_settings(salary_range, triage_keywords, sources)

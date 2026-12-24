@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, delete, insert, select, update
@@ -32,8 +32,10 @@ from core.sql_schema import (
     llm_usage,
     profile,
     resumes,
+    resumes_history,
     state,
     user_llm,
+    user_settings,
     vacancies,
     vacancies_research,
 )
@@ -287,6 +289,8 @@ class SqlStorage(Storage):
             "resume_hash": row["resume_hash"] or "",
             "keywords": row["keywords"] or {},
             "title": row["title"] or "",
+            "visibility": row["visibility"] or "",
+            "last_boosted_at": row["last_boosted_at"],
         }
 
     def load_resumes(self) -> dict[str, dict]:
@@ -303,6 +307,8 @@ class SqlStorage(Storage):
         resume_hash: str | None = None,
         keywords: dict | None = None,
         title: str | None = None,
+        visibility: str | None = None,
+        last_boosted_at: datetime | None = None,
     ) -> dict:
         slot = slot.strip()
         pk = (resumes.c.user_id == self.user_id) & (resumes.c.slot == slot)
@@ -318,6 +324,10 @@ class SqlStorage(Storage):
                     updates["keywords"] = keywords
                 if title:
                     updates["title"] = title
+                if visibility is not None:
+                    updates["visibility"] = visibility
+                if last_boosted_at is not None:
+                    updates["last_boosted_at"] = last_boosted_at
                 if updates:
                     conn.execute(update(resumes).where(pk).values(**updates))
             else:
@@ -329,11 +339,119 @@ class SqlStorage(Storage):
                         resume_hash=resume_hash,
                         keywords=keywords,
                         title=title,
+                        visibility=visibility,
+                        last_boosted_at=last_boosted_at,
                     )
                 )
         with self.engine.connect() as conn:
             row = conn.execute(select(resumes).where(pk)).mappings().first()
         return self._resume_record(row) if row else {}
+
+    # ------------------------------------------------------------- история резюме
+    def _history_record(self, row) -> dict:
+        return {
+            "id": row["id"],
+            "slot": row["slot"] or "",
+            "cycle": row["cycle"] or "",
+            "changed": row["changed"] or "",
+            "hypothesis": row["hypothesis"] or "",
+            "impact": row["impact"] or "",
+            "created_at": row["created_at"],
+        }
+
+    def load_resume_history(self, slot: str | None = None) -> list[dict]:
+        """История правок резюме (по слоту или все), новые сверху."""
+        q = select(resumes_history).where(resumes_history.c.user_id == self.user_id)
+        if slot:
+            q = q.where(resumes_history.c.slot == slot.strip().upper())
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                q.order_by(
+                    resumes_history.c.created_at.desc(), resumes_history.c.id.desc()
+                )
+            ).mappings().all()
+        return [self._history_record(r) for r in rows]
+
+    def append_resume_history(
+        self,
+        slot: str,
+        cycle: str | None = None,
+        changed: str = "",
+        hypothesis: str = "",
+        impact: str | None = None,
+    ) -> dict:
+        """Добавить запись в историю правок резюме; вернуть запись."""
+        slot = slot.strip().upper()
+        with self.engine.begin() as conn:
+            res = conn.execute(
+                insert(resumes_history).values(
+                    user_id=self.user_id,
+                    slot=slot,
+                    cycle=cycle,
+                    changed=changed,
+                    hypothesis=hypothesis,
+                    impact=impact,
+                )
+            )
+            key = res.inserted_primary_key
+            if key is None:
+                raise ValueError("не удалось получить id записи истории резюме")
+            new_id = int(key[0])
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(resumes_history).where(
+                    (resumes_history.c.user_id == self.user_id)
+                    & (resumes_history.c.id == new_id)
+                )
+            ).mappings().first()
+        return self._history_record(row) if row else {}
+
+    # ------------------------------------------------------------- настройки
+    def load_user_settings(self) -> dict:
+        """Настройки пользователя (вилка, ключевые слова триажа, источники)."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(user_settings).where(user_settings.c.user_id == self.user_id)
+            ).mappings().first()
+        if row is None:
+            return {"salary_range": "", "triage_keywords": {}, "sources": {}}
+        return {
+            "salary_range": row["salary_range"] or "",
+            "triage_keywords": row["triage_keywords"] or {},
+            "sources": row["sources"] or {},
+        }
+
+    def save_user_settings(
+        self,
+        salary_range: str,
+        triage_keywords: dict,
+        sources: dict,
+    ) -> dict:
+        """Upsert настроек пользователя; вернуть сохранённые значения."""
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(user_settings).where(user_settings.c.user_id == self.user_id)
+            ).mappings().first()
+            if existing:
+                conn.execute(
+                    update(user_settings)
+                    .where(user_settings.c.user_id == self.user_id)
+                    .values(
+                        salary_range=salary_range,
+                        triage_keywords=triage_keywords,
+                        sources=sources,
+                    )
+                )
+            else:
+                conn.execute(
+                    insert(user_settings).values(
+                        user_id=self.user_id,
+                        salary_range=salary_range,
+                        triage_keywords=triage_keywords,
+                        sources=sources,
+                    )
+                )
+        return self.load_user_settings()
 
     # ------------------------------------------------------------- LLM (BYO)
     def load_llm_settings(self) -> dict | None:

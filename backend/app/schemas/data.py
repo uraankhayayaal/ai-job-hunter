@@ -32,12 +32,30 @@ class ProfileUpdate(BaseModel):
 
 
 class ResumeUpdate(BaseModel):
-    """Обновление слота резюме (PUT). None-поля не меняются."""
+    """Обновление слота резюме (PUT /resumes/{slot})."""
 
     role: str | None = None
     resume_hash: str | None = None
-    keywords: dict | None = None
+    keywords: dict[str, list[str]] | None = None
     title: str | None = None
+    visibility: str | None = None
+
+
+class ResumeHistoryEntry(BaseModel):
+    """Запись в историю правок резюме (POST /resumes/{slot}/history)."""
+
+    cycle: str | None = None
+    changed: str = ""
+    hypothesis: str = ""
+    impact: str | None = None
+
+
+class SettingsUpdate(BaseModel):
+    """Обновление настроек пользователя (PUT /settings/preferences)."""
+
+    salary_range: str | None = None
+    triage_keywords: dict | None = None
+    sources: dict[str, bool] | None = None
 
 
 class HHResumeRef(BaseModel):

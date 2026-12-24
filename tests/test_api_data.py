@@ -359,6 +359,88 @@ def test_resumes_upsert(client):
     assert items[0]["title"] == "Staff Go Dev"
 
 
+def test_resumes_visibility(client):
+    tokens, uid = _register(client)
+    h = _auth_header(tokens)
+
+    r = client.put("/resumes/R1", headers=h, json={"role": "developer", "visibility": "all"})
+    assert r.status_code == 200
+    assert r.json()["visibility"] == "all"
+    assert r.json()["last_boosted_at"] is None
+
+    # частичное обновление: visibility меняется, role сохраняется
+    r = client.put("/resumes/R1", headers=h, json={"visibility": "hidden"})
+    assert r.json()["visibility"] == "hidden"
+    assert r.json()["role"] == "developer"
+
+    r = client.get("/resumes", headers=h)
+    items = r.json()["items"]
+    assert items[0]["visibility"] == "hidden"
+    assert items[0]["last_boosted_at"] is None
+
+
+def test_resumes_history(client):
+    tokens, uid = _register(client)
+    h = _auth_header(tokens)
+
+    # пусто
+    r = client.get("/resumes/R1/history", headers=h)
+    assert r.status_code == 200
+    assert r.json()["items"] == []
+
+    # добавить две записи
+    r = client.post("/resumes/R1/history", headers=h, json={
+        "cycle": "2026-W51", "changed": "добавил Go",
+        "hypothesis": "больше релевантных", "impact": "",
+    })
+    assert r.status_code == 200
+    assert r.json()["slot"] == "R1"
+    assert r.json()["changed"] == "добавил Go"
+
+    r = client.post("/resumes/R1/history", headers=h, json={
+        "cycle": "2026-W52", "changed": "добавил Kubernetes",
+    })
+    assert r.status_code == 200
+
+    r = client.get("/resumes/R1/history", headers=h)
+    items = r.json()["items"]
+    assert len(items) == 2
+    # новые сверху
+    assert items[0]["changed"] == "добавил Kubernetes"
+    assert items[1]["changed"] == "добавил Go"
+    assert items[1]["hypothesis"] == "больше релевантных"
+
+
+# ------------------------------------------------------------------ настройки
+def test_settings_preferences(client):
+    tokens, uid = _register(client)
+    h = _auth_header(tokens)
+
+    # дефолты
+    r = client.get("/settings/preferences", headers=h)
+    assert r.status_code == 200
+    assert r.json() == {"salary_range": "", "triage_keywords": {}, "sources": {}}
+
+    # полное обновление
+    r = client.put("/settings/preferences", headers=h, json={
+        "salary_range": "250-350", "triage_keywords": {"R1": ["go", "k8s"]},
+        "sources": {"hh": True},
+    })
+    assert r.status_code == 200
+    assert r.json()["salary_range"] == "250-350"
+    assert r.json()["triage_keywords"] == {"R1": ["go", "k8s"]}
+    assert r.json()["sources"] == {"hh": True}
+
+    # частичное: меняем только salary_range, остальное сохраняется
+    r = client.put("/settings/preferences", headers=h, json={"salary_range": "300-400"})
+    assert r.json()["salary_range"] == "300-400"
+    assert r.json()["triage_keywords"] == {"R1": ["go", "k8s"]}
+    assert r.json()["sources"] == {"hh": True}
+
+    r = client.get("/settings/preferences", headers=h)
+    assert r.json()["salary_range"] == "300-400"
+
+
 # ------------------------------------------------------------------ циклы
 def test_cycles_empty(client):
     tokens, uid = _register(client)
