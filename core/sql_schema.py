@@ -1,0 +1,174 @@
+"""SQL-схема core (SQLAlchemy Core): Table-объекты + core_metadata.
+
+Отдельный модуль, чтобы core.models оставался stdlib-only (без sqlalchemy) —
+личная пайплайн-обвязка (scripts → core) не требует SQL-зависимостей при импорте.
+Таблицы создаются hand-written миграциями (backend/alembic), здесь — только
+декларативное описание для запросов и create_all в тестах.
+"""
+from __future__ import annotations
+
+from sqlalchemy import (
+    JSON,
+    Column,
+    Date,
+    DateTime,
+    Index,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    func,
+)
+
+from core.models import DEFAULT_SOURCE
+
+NAMING_CONVENTION = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+core_metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+vacancies = Table(
+    "vacancies", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("source", String(16), primary_key=True),
+    Column("id", String(64), primary_key=True),
+    Column("resume_slot", String(8), primary_key=True),
+    Column("found_at", Date()),
+    Column("researched_at", Date()),
+    Column("company", Text()),
+    Column("title", Text()),
+    Column("url", Text()),
+    Column("salary", Text()),
+    Column("work_format", Text()),
+    Column("relevance", Text()),
+    Column("fit_score", Integer()),
+    Column("important", Text()),
+    Column("req_common", Text()),
+    Column("req_key", Text()),
+    Column("req_niche", Text()),
+    Column("status", String(32)),
+    Column("top10", String(8)),
+    Column("applied_at", Date()),
+    Column("reapply_not_before", Date()),
+    Column("notes", Text()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+Index("ix_vacancies_status", vacancies.c.user_id, vacancies.c.status)
+Index("ix_vacancies_top10", vacancies.c.user_id, vacancies.c.top10,
+      vacancies.c.fit_score)
+
+applications = Table(
+    "applications", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("source", String(16), primary_key=True),
+    Column("vacancy_id", String(64), primary_key=True),
+    Column("resume_slot", String(8), primary_key=True),
+    Column("applied_at", Date(), primary_key=True),
+    Column("company", Text()),
+    Column("title", Text()),
+    Column("hypothesis", Text()),
+    Column("customization", Text()),
+    Column("status", String(32)),
+    Column("notes", Text()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+Index("ix_applications_status", applications.c.user_id, applications.c.status)
+
+vacancies_research = Table(
+    "vacancies_research", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("source", String(16), nullable=False, server_default=DEFAULT_SOURCE),
+    Column("date", Date()),
+    Column("vacancy_id", String(64)),
+    Column("resume_slot", String(8)),
+    Column("company", Text()),
+    Column("title", Text()),
+    Column("req_common", Text()),
+    Column("req_key", Text()),
+    Column("req_niche", Text()),
+    Column("salary", Text()),
+    Column("work_format", Text()),
+    Column("relevance", Text()),
+    Column("top10", String(8)),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+Index("ix_research_user", vacancies_research.c.user_id, vacancies_research.c.date)
+
+state = Table(
+    "state", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("resume_slot", String(8), primary_key=True),
+    Column("vacancy_id", String(64), primary_key=True),
+    Column("processed_at", DateTime(timezone=True), server_default=func.now()),
+)
+
+profile = Table(
+    "profile", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("excluded_companies", JSON()),
+    Column("resume_hashes", JSON()),
+    Column("raw_markdown", Text()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
+resumes = Table(
+    "resumes", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("slot", String(8), primary_key=True),
+    Column("role", String(32)),
+    Column("resume_hash", String(128)),
+    Column("keywords", JSON()),
+    Column("title", Text()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
+resumes_history = Table(
+    "resumes_history", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("slot", String(8)),
+    Column("cycle", String(32)),
+    Column("changed", Text()),
+    Column("hypothesis", Text()),
+    Column("impact", Text()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+Index("ix_resumes_history_user", resumes_history.c.user_id, resumes_history.c.created_at)
+
+cycles = Table(
+    "cycles", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("started_at", Date()),
+    Column("ended_at", Date()),
+    Column("summary", Text()),
+    Column("metrics", JSON()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+Index("ix_cycles_user", cycles.c.user_id, cycles.c.started_at)
+
+__all__ = [
+    "NAMING_CONVENTION",
+    "core_metadata",
+    "vacancies",
+    "applications",
+    "vacancies_research",
+    "state",
+    "profile",
+    "resumes",
+    "resumes_history",
+    "cycles",
+]

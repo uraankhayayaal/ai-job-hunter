@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Детерминированные тесты fetch_hh.py / known_check.py (без сети).
+"""Детерминированные тесты core/fetch_hh.py / core/known_check.py (без сети).
 
 Запуск: python3 scripts/test_fetch_hh.py [--json]
 Коды выхода: 0 = все тесты прошли; 1 = есть провалы.
@@ -11,15 +11,15 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import fetch_hh
-import known_check
-import storage
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import fetch_hh, known_check  # noqa: E402
+from core.workspace import Workspace  # noqa: E402
 
 FAILURES = []
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(SCRIPTS_DIR)
 
 
 def check(name, cond, detail=""):
@@ -97,12 +97,13 @@ def test_dedupe():
 def test_build_candidates(tmp):
     make_search_files(tmp)
     make_data_dir(tmp)
+    ws = Workspace(user_id=1, data_dir=tmp)
     # known: 101 (Компания А, не исключена); исключена компания: 103, 105
     items = fetch_hh.merge_search(tmp, "R1") + [{"id": "105", "company": "Компания В"}]
-    cands, excluded = fetch_hh.build_candidates(items, "R1", False, tmp)
+    cands, excluded = fetch_hh.build_candidates(items, "R1", False, ws.storage)
     check("build_candidates", cands == ["102", "104"] and excluded == 2,
           str((cands, excluded)))
-    cands2, excluded2 = fetch_hh.build_candidates(items, "R1", True, tmp)
+    cands2, excluded2 = fetch_hh.build_candidates(items, "R1", True, ws.storage)
     check("build_candidates_include_known",
           cands2 == ["101", "102", "104"] and excluded2 == 2,
           str((cands2, excluded2)))
@@ -143,20 +144,20 @@ def test_count_details(tmp):
 
 def test_known_check(tmp):
     make_data_dir(tmp)
-    state = storage.load_state(tmp)
+    ws = Workspace(user_id=1, data_dir=tmp)
+    state = ws.storage.load_state()
     state["processed"]["R1"] = [str(i) for i in range(1, 21)]
-    with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False)
+    ws.storage.save_state(state)
 
-    res = known_check.check("R1", [str(i) for i in range(1, 21)], tmp, 15)
+    res = known_check.check("R1", [str(i) for i in range(1, 21)], ws.storage, 15)
     check("known_check_stop", res["stop"] is True and res["known"] == 20
           and res["unknown"] == 0, str(res))
 
-    res2 = known_check.check("R1", [str(i) for i in range(1, 11)] + ["999"], tmp, 15)
+    res2 = known_check.check("R1", [str(i) for i in range(1, 11)] + ["999"], ws.storage, 15)
     check("known_check_no_stop", res2["stop"] is False and res2["known"] == 10
           and res2["unknown"] == 1, str(res2))
 
-    res3 = known_check.check("R1", [], tmp, 15)
+    res3 = known_check.check("R1", [], ws.storage, 15)
     check("known_check_empty", res3["stop"] is False and res3["total"] == 0,
           str(res3))
 
@@ -167,10 +168,10 @@ def test_known_check(tmp):
 
 def test_cli(tmp):
     make_data_dir(tmp)
-    state = storage.load_state(tmp)
+    ws = Workspace(user_id=1, data_dir=tmp)
+    state = ws.storage.load_state()
     state["processed"]["R1"] = [str(i) for i in range(1, 21)]
-    with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False)
+    ws.storage.save_state(state)
 
     p = subprocess.run(
         [sys.executable, os.path.join(SCRIPTS_DIR, "known_check.py"),
@@ -224,7 +225,7 @@ def test_cli(tmp):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Тесты fetch_hh.py / known_check.py")
+    ap = argparse.ArgumentParser(description="Тесты core/fetch_hh.py / core/known_check.py")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 

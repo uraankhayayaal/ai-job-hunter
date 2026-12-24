@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Детерминированные тесты merge_classified.py (без сети).
+"""Детерминированные тесты core/merge_classified.py (без сети).
 
 Проверяет:
   - _valid_fit: int/str 1..10 ok, bool/float/вне диапазона -> False, пусто -> True;
@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import merge_classified as mc
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import merge_classified as mc  # noqa: E402
 
 SCRIPT = os.path.abspath(mc.__file__)
 

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Детерминированные тесты pipeline.py (поиск → триаж → пул)."""
+"""Детерминированные тесты core/pipeline.py (поиск → триаж → пул)."""
 import json
 import os
 import shutil
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import pipeline
-import storage
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import pipeline  # noqa: E402
+from core.workspace import Workspace  # noqa: E402
 
 RESULTS = []
 
@@ -57,16 +59,16 @@ def setup():
     search_dir = tempfile.mkdtemp(prefix="pipe_search_")
     with open(os.path.join(data_dir, "PROFILE.md"), "w", encoding="utf-8") as f:
         f.write(PROFILE)
-    storage.ensure_data_files(data_dir)
+    ws = Workspace(user_id=1, data_dir=data_dir)
     with open(os.path.join(search_dir, "r1_p1.json"), "w", encoding="utf-8") as f:
         json.dump({"items": R1_ITEMS}, f, ensure_ascii=False)
     with open(os.path.join(search_dir, "r2_p1.json"), "w", encoding="utf-8") as f:
         json.dump({"items": R2_ITEMS}, f, ensure_ascii=False)
-    return data_dir, search_dir
+    return ws, search_dir
 
 
-def test_pipeline(data_dir, search_dir):
-    result = pipeline.run(["R1", "R2"], data_dir, search_dir, cfg=CFG)
+def test_pipeline(ws, search_dir):
+    result = pipeline.run(["R1", "R2"], search_dir, ws.storage, cfg=CFG)
     check(result["status"] == "ok", "pipeline: статус ok")
 
     r1 = result["summary"]["R1"]
@@ -85,7 +87,7 @@ def test_pipeline(data_dir, search_dir):
     check(t["fetch_queue"] == r1["fetch_queue"], "R1: очередь в файле совпадает")
     check(r1["next"].endswith("triage_r1.json --json"), "R1: подсказка next (fetch_hh)")
 
-    vacs = storage.load_vacancies(data_dir)
+    vacs = ws.storage.load_vacancies()
     by_key = {(v.get("id"), v.get("резюме")): v for v in vacs}
     check(("1001", "R1") in by_key, "R1: строка пула 1001")
     check(by_key[("1001", "R1")].get("статус") == "не просмотрена",
@@ -97,7 +99,7 @@ def test_pipeline(data_dir, search_dir):
     check(r1["pool_created"] == 6, "R1: пул создано 6")
     check(r1["excluded_marked"] == 1, "R1: помечено 1 исключённая")
 
-    state = storage.load_state(data_dir)
+    state = ws.storage.load_state()
     check("1003" in state["processed"].get("R1", []), "R1: 1003 в state.processed")
 
     r2 = result["summary"]["R2"]
@@ -107,7 +109,7 @@ def test_pipeline(data_dir, search_dir):
           "R2: очередь в порядке поиска (score 2=2)")
 
     # идемпотентность: повторный прогон
-    result2 = pipeline.run(["R1", "R2"], data_dir, search_dir, cfg=CFG)
+    result2 = pipeline.run(["R1", "R2"], search_dir, ws.storage, cfg=CFG)
     check(result2["summary"]["R1"]["pool_created"] == 0, "повтор: пул создано 0")
     check(result2["summary"]["R1"]["pool_updated"] == 0, "повтор: пул обновлено 0")
     check(result2["summary"]["R1"]["excluded"] == 1, "повтор: 1003 всё ещё исключена")
@@ -118,7 +120,7 @@ def test_pipeline(data_dir, search_dir):
     # ошибка: нет поисковых JSON
     empty_dir = tempfile.mkdtemp(prefix="pipe_empty_")
     try:
-        result3 = pipeline.run(["R1"], data_dir, empty_dir, cfg=CFG)
+        result3 = pipeline.run(["R1"], empty_dir, ws.storage, cfg=CFG)
         check(result3["status"] == "error", "нет поиска: статус error")
         check(result3["errors"] and "R1" in result3["errors"][0],
               "нет поиска: сообщение об ошибке")
@@ -127,16 +129,16 @@ def test_pipeline(data_dir, search_dir):
 
 
 def main():
-    data_dir, search_dir = setup()
+    ws, search_dir = setup()
     try:
-        test_pipeline(data_dir, search_dir)
+        test_pipeline(ws, search_dir)
         failed = [i for i, ok in enumerate(RESULTS) if not ok]
         if failed:
             print("\nFAILED: %d проверок" % len(failed))
             sys.exit(1)
         print("\nPASS: все проверки pipeline (%d)" % len(RESULTS))
     finally:
-        shutil.rmtree(data_dir, ignore_errors=True)
+        shutil.rmtree(ws.data_dir_path, ignore_errors=True)
         shutil.rmtree(search_dir, ignore_errors=True)
 
 

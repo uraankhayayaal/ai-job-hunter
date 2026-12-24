@@ -1,0 +1,458 @@
+"""Тесты источников: контракт JobSource (mock source), ManualSource, фабрика
+get_source, HHSource (search NAPI/seed, fetch_details SSR, resume_*, CDP-ошибки)
+через httpx.MockTransport — без сети и браузера.
+"""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from core.sources import (
+    DEFAULT_SOURCE,
+    DETAIL_FIELDS,
+    SEARCH_FIELDS,
+    HHSource,
+    JobSource,
+    ManualSource,
+    SourceError,
+    SourceNotSupported,
+    get_source,
+)
+
+CFG = {
+    "triage": {"keywords": {"R1": {"strong": ["ai", "llm"], "medium": ["python"]}}},
+    "fetch": {"timeout": 5, "delay_min": 0.0, "delay_max": 0.0, "batch_limit": 10},
+}
+
+RESUMES = {
+    "R1": {"text": "Python, AI-агенты", "title": "Backend / AI Engineer", "hash": "h1"},
+    "R2": {"text": "PHP, Laravel", "title": "Backend Engineer (PHP)", "hash": "h2"},
+}
+
+NO_SLEEP = lambda s: None  # noqa: E731
+
+
+class MockSource(JobSource):
+    """Mock-источник для контрактных тестов."""
+
+    name = "mock"
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    @property
+    def capabilities(self) -> dict[str, bool]:
+        return {
+            "search": True,
+            "fetch_details": True,
+            "apply": False,
+            "sync_statuses": False,
+            "boost": False,
+            "chats": False,
+            "resume": False,
+        }
+
+    def search(self, resume_slot, page=0, per_page=50, **kw):
+        self.calls.append(f"search:{resume_slot}:{page}")
+        items = [
+            {"id": "1", "source": "mock", "company": "A", "title": "t1", "url": "u1", "salary": "s1"},
+            {"id": "2", "source": "mock", "company": "B", "title": "t2", "url": "u2", "salary": "s2"},
+        ]
+        return items[page * per_page : (page + 1) * per_page]
+
+    def fetch_details(self, ids):
+        self.calls.append(f"fetch:{','.join(ids)}")
+        return [
+            {
+                "id": i, "source": "mock", "company": "A", "title": "t", "url": "u",
+                "salary": "s", "loc": "m", "cond": "c", "remote": "r",
+                "req": "q", "resp": "p", "offer": "o", "skills": "k",
+            }
+            for i in ids
+        ]
+
+
+class BareSource(JobSource):
+    """Минимальный подкласс: только абстрактные методы, опциональные — по умолчанию."""
+
+    name = "bare"
+
+    @property
+    def capabilities(self) -> dict[str, bool]:
+        return {"search": True, "fetch_details": True}
+
+    def search(self, resume_slot, page=0, per_page=50, **kw):
+        return []
+
+    def fetch_details(self, ids):
+        return []
+
+
+# --- контракт JobSource -------------------------------------------------------
+
+def test_contract_search_schema():
+    src = MockSource()
+    items = src.search("R1")
+    assert items
+    for it in items:
+        for f in SEARCH_FIELDS:
+            assert f in it, f"search item без поля {f}"
+        assert it["source"] == "mock"
+
+
+def test_contract_details_schema():
+    src = MockSource()
+    details = src.fetch_details(["1", "2"])
+    assert [d["id"] for d in details] == ["1", "2"]
+    for d in details:
+        for f in DETAIL_FIELDS:
+            assert f in d, f"detail без поля {f}"
+        assert d["source"] == "mock"
+
+
+def test_contract_capabilities_have_common_keys():
+    sources = (MockSource(), HHSource(config=CFG, sleep_fn=NO_SLEEP), ManualSource())
+    for src in sources:
+        caps = src.capabilities
+        for key in ("search", "fetch_details", "apply", "sync_statuses",
+                    "boost", "chats", "resume"):
+            assert key in caps
+            assert isinstance(caps[key], bool)
+
+
+def test_contract_optional_methods_default_not_supported():
+    src = BareSource()
+    with pytest.raises(SourceNotSupported):
+        src.apply("1", "R1")
+    with pytest.raises(SourceNotSupported):
+        src.sync_statuses()
+    with pytest.raises(SourceNotSupported):
+        src.boost(["R1"])
+    with pytest.raises(SourceNotSupported):
+        src.chats(["1"])
+    with pytest.raises(SourceNotSupported):
+        src.resume_text("R1")
+    with pytest.raises(SourceNotSupported):
+        src.resume_title("R1")
+    with pytest.raises(SourceNotSupported):
+        src.resume_hash("R1")
+
+
+# --- ManualSource --------------------------------------------------------------
+
+def test_manual_capabilities_all_false():
+    caps = ManualSource().capabilities
+    assert all(v is False for v in caps.values())
+
+
+def test_manual_search_raises():
+    with pytest.raises(SourceNotSupported):
+        ManualSource().search("R1")
+
+
+def test_manual_fetch_raises():
+    with pytest.raises(SourceNotSupported):
+        ManualSource().fetch_details(["1"])
+
+
+# --- фабрика get_source ---------------------------------------------------------
+
+def test_factory_hh():
+    assert isinstance(get_source("hh", config=CFG, sleep_fn=NO_SLEEP), HHSource)
+
+
+def test_factory_default_name():
+    assert isinstance(get_source(DEFAULT_SOURCE), HHSource)
+
+
+def test_factory_manual():
+    assert isinstance(get_source("manual"), ManualSource)
+
+
+def test_factory_unknown():
+    with pytest.raises(SourceError):
+        get_source("linkedin")
+
+
+# --- HHSource: search ------------------------------------------------------------
+
+def make_napi_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/vacancies":
+            return httpx.Response(200, json={
+                "found": 2,
+                "items": [
+                    {
+                        "id": "111",
+                        "name": "AI Engineer",
+                        "employer": {"name": "ACME"},
+                        "alternate_url": "https://hh.ru/vacancy/111",
+                        "salary": {"from": 200000, "to": 300000, "currency": "RUB"},
+                    },
+                    {"id": "222", "name": "Go Dev", "employer": {"name": "BCME"}},
+                ],
+            })
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+def test_hh_search_napi():
+    src = HHSource(config=CFG, transport=make_napi_transport(), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["111", "222"]
+    assert items[0]["source"] == "hh"
+    assert items[0]["company"] == "ACME"
+    assert items[0]["title"] == "AI Engineer"
+    assert items[0]["url"] == "https://hh.ru/vacancy/111"
+    assert items[0]["salary"] == "200000–300000 ₽"
+    assert items[1]["salary"] == "не указана"
+
+
+def test_hh_search_napi_keywords_param():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["params"] = dict(request.url.params)
+        return httpx.Response(200, json={"items": []})
+
+    src = HHSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    src.search("R1")
+    assert captured["params"]["keywords"] == "ai llm python"
+    assert captured["params"]["order"] == "DATEDESC"
+
+
+def test_hh_search_napi_forbidden_fallback_seed(tmp_path):
+    (tmp_path / "r1_p1.json").write_text(
+        json.dumps({"items": [{"id": "333", "title": "Senior AI", "company": "CCME"}]}),
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"errors": [{"type": "forbidden"}]})
+
+    src = HHSource(
+        config=CFG,
+        transport=httpx.MockTransport(handler),
+        search_dir=tmp_path,
+        sleep_fn=NO_SLEEP,
+    )
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["333"]
+    assert items[0]["url"] == "https://hh.ru/vacancy/333"
+    assert items[0]["salary"] == "не указана"
+    assert items[0]["company"] == "CCME"
+
+
+def test_hh_search_seed_pagination_dedup(tmp_path):
+    (tmp_path / "r1_p1.json").write_text(
+        json.dumps({"items": [{"id": "1"}, {"id": "2"}]}), encoding="utf-8")
+    (tmp_path / "r1_p2.json").write_text(
+        json.dumps({"items": [{"id": "2"}, {"id": "3"}]}), encoding="utf-8")
+    (tmp_path / "r2_p1.json").write_text(
+        json.dumps({"items": [{"id": "999"}]}), encoding="utf-8")
+    src = HHSource(config=CFG, search_dir=tmp_path, sleep_fn=NO_SLEEP)
+    items = src.search("R1", backend="seed")
+    assert [i["id"] for i in items] == ["1", "2", "3"]
+    assert src.search("R1", page=1, per_page=2, backend="seed")[0]["id"] == "3"
+
+
+def test_hh_search_unknown_backend():
+    src = HHSource(config=CFG, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.search("R1", backend="bogus")
+
+
+def test_hh_search_no_keywords():
+    src = HHSource(config={}, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.search("R1", backend="napi")
+
+
+# --- HHSource: fetch_details -----------------------------------------------------
+
+SSR_HTML = """<html><head><title>Вакансия</title></head><body>
+<h1>Senior AI Engineer (LLM / AI Agents)</h1>
+<div>200 000 – 300 000 ₽</div>
+<div>Сейчас эту вакансию смотрят 12 человек</div>
+<div>Оформление: Трудовой договор</div>
+<div>График: Полный рабочий день</div>
+<div>Откликнуться</div>
+<div>ACME Corp</div>
+<h2>Наши пожелания к кандидатам</h2>
+<ul>
+<li>Python 5+ лет</li>
+<li>LLM, RAG, AI-агенты</li>
+<li>Go — плюс</li>
+<li>PostgreSQL</li>
+<li>Kafka</li>
+</ul>
+<h2>Чем предстоит заниматься</h2>
+<ul>
+<li>Разработкой AI-агентов</li>
+<li>Поддержкой LLM-платформы</li>
+</ul>
+<h2>Что мы предлагаем</h2>
+<ul>
+<li>Удалённо</li>
+<li>ДМС</li>
+</ul>
+<h2>Ключевые навыки</h2>
+<ul>
+<li>Python</li>
+<li>Go</li>
+<li>FastAPI</li>
+</ul>
+<h2>Где предстоит работать</h2>
+<div>Москва</div>
+<div>Вакансия опубликована 1 января 2026</div>
+</body></html>"""
+
+
+def make_details_transport(status_by_id: dict[str, int] | None = None) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        vid = request.url.path.rsplit("/", 1)[-1]
+        status = (status_by_id or {}).get(vid, 200)
+        if status != 200:
+            return httpx.Response(status)
+        return httpx.Response(200, text=SSR_HTML)
+
+    return httpx.MockTransport(handler)
+
+
+def test_hh_fetch_details_ssr():
+    src = HHSource(config=CFG, transport=make_details_transport(), sleep_fn=NO_SLEEP)
+    details = src.fetch_details(["140981043"])
+    assert len(details) == 1
+    d = details[0]
+    assert d["id"] == "140981043"
+    assert d["source"] == "hh"
+    assert d["url"] == "https://hh.ru/vacancy/140981043"
+    assert d["title"] == "Senior AI Engineer (LLM / AI Agents)"
+    assert d["salary"] == "200 000 – 300 000 ₽"
+    assert d["company"] == "ACME Corp"
+    assert d["remote"] is True
+    assert "Python" in d["skills"]
+    assert "AI-агентов" in d["resp"]
+    assert "Москва" in d["loc"]
+    assert d["viewers"] == "Сейчас эту вакансию смотрят 12 человек"
+    for f in DETAIL_FIELDS:
+        assert f in d
+
+
+def test_hh_fetch_details_404_skipped():
+    src = HHSource(
+        config=CFG,
+        transport=make_details_transport({"140981043": 404}),
+        sleep_fn=NO_SLEEP,
+    )
+    assert src.fetch_details(["140981043"]) == []
+
+
+def test_hh_fetch_details_captcha():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>Подтвердите, что вы не робот</body></html>")
+
+    src = HHSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError, match="капча"):
+        src.fetch_details(["140981043"])
+
+
+def test_hh_fetch_details_retry_on_503():
+    state = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["n"] += 1
+        if state["n"] == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, text=SSR_HTML)
+
+    src = HHSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    details = src.fetch_details(["140981043"])
+    assert len(details) == 1
+    assert state["n"] == 2
+
+
+def test_hh_fetch_details_batch_limit():
+    src = HHSource(config=CFG, transport=make_details_transport(), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.fetch_details([str(i) for i in range(11)])
+
+
+def test_hh_fetch_details_empty():
+    src = HHSource(config=CFG, sleep_fn=NO_SLEEP)
+    assert src.fetch_details([]) == []
+
+
+# --- HHSource: resume_* -----------------------------------------------------------
+
+def test_hh_resume_mapping():
+    src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
+    assert src.resume_text("R1") == "Python, AI-агенты"
+    assert src.resume_title("r1") == "Backend / AI Engineer"
+    assert src.resume_hash("R2") == "h2"
+    assert src.capabilities["resume"] is True
+
+
+def test_hh_resume_missing_slot():
+    src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceNotSupported):
+        src.resume_text("R3")
+    assert src.capabilities["resume"] is True
+
+
+def test_hh_resume_no_mapping():
+    src = HHSource(config=CFG, sleep_fn=NO_SLEEP)
+    assert src.capabilities["resume"] is False
+    with pytest.raises(SourceNotSupported):
+        src.resume_title("R1")
+
+
+# --- HHSource: CDP (без браузера — ошибка подключения) ----------------------------
+
+def test_hh_cdp_apply_no_browser():
+    src = HHSource(
+        config=CFG, resumes=RESUMES, cdp_url="http://127.0.0.1:1", sleep_fn=NO_SLEEP
+    )
+    with pytest.raises(SourceError, match="CDP"):
+        src.apply("140981043", "R1", letter="привет")
+
+
+def test_hh_cdp_sync_statuses_no_browser():
+    src = HHSource(config=CFG, cdp_url="http://127.0.0.1:1", sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError, match="CDP"):
+        src.sync_statuses()
+
+
+def test_hh_cdp_boost_no_browser():
+    src = HHSource(
+        config=CFG, resumes=RESUMES, cdp_url="http://127.0.0.1:1", sleep_fn=NO_SLEEP
+    )
+    with pytest.raises(SourceError, match="CDP"):
+        src.boost(["R1"])
+
+
+def test_hh_cdp_chats_no_browser():
+    src = HHSource(config=CFG, cdp_url="http://127.0.0.1:1", sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError, match="CDP"):
+        src.chats(["1"])
+
+
+def test_hh_boost_no_hashes():
+    src = HHSource(config=CFG, cdp_url="http://127.0.0.1:1", sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceNotSupported):
+        src.boost(["R1"])
+
+
+def test_hh_chats_empty_ids():
+    src = HHSource(config=CFG, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.chats([])
+
+
+def test_hh_apply_empty_id():
+    src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.apply("", "R1")

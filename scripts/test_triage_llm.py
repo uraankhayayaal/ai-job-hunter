@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Тесты LLM-компакции и чанков triage_vacancies.py (compact_for_llm, pre_matched, чанки)."""
+"""Тесты LLM-компакции и чанков core/triage_vacancies.py (compact_for_llm, pre_matched, чанки)."""
 import io
 import json
 import os
@@ -8,8 +8,10 @@ import sys
 import tempfile
 from contextlib import redirect_stdout
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import triage_vacancies as tv
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import triage_vacancies as tv  # noqa: E402
 
 
 def check(cond, msg):
@@ -47,6 +49,7 @@ check(res_empty == {"common": [], "key": [], "niche": []}, "pre_matched: пус�
 
 # --- main(): for_llm + чанки + очистка устаревших (изолированный tmp) ---
 tmp = tempfile.mkdtemp()
+data_tmp = tempfile.mkdtemp(prefix="triage_llm_data_")
 try:
     items = [{"id": str(i), "title": "T%d" % i, "company": "ACME-CORP",
               "exp": "", "remote": False} for i in range(1, 56)]
@@ -57,7 +60,7 @@ try:
         json.dump([{"id": "stale"}], f)
 
     sys.argv = ["triage_vacancies.py", "--resume", "R1", "--search-dir", tmp,
-                "--chunk-size", "25", "--json"]
+                "--data-dir", data_tmp, "--chunk-size", "25", "--json"]
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
@@ -87,5 +90,6 @@ try:
           "for_llm: полный набор полей")
 finally:
     shutil.rmtree(tmp)
+    shutil.rmtree(data_tmp, ignore_errors=True)
 
 print("OK: все проверки LLM-компакции/чанков пройдены")

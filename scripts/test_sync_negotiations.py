@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Детерминированные тесты sync_negotiations.py (без сети).
+"""Детерминированные тесты core/sync_negotiations.py (без сети).
 
 Создаёт временный data-dir с фикстурами (applications.csv, vacancies.csv)
 и JSON-файлы negotiations, проверяет:
@@ -16,9 +16,12 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import storage
-import sync_negotiations as sn
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from core import status  # noqa: E402
+from core import sync_negotiations as sn  # noqa: E402
+from core.workspace import Workspace  # noqa: E402
 
 
 def check(cond, msg):
@@ -45,6 +48,7 @@ def vac_row(vid, resume, company, title, status):
 
 def setup():
     data_dir = tempfile.mkdtemp(prefix="sync_data_")
+    ws = Workspace(user_id=1, data_dir=data_dir)
     apps = [
         app_row("1001", "R1", "2026-12-01", "Ozon Tech", "Senior Go Developer", "отправлен"),
         app_row("1001", "R1", "2026-12-10", "Ozon Tech", "Senior Go Developer", "отправлен"),  # повтор
@@ -53,7 +57,7 @@ def setup():
         app_row("1004", "R1", "2026-11-01", "VK", "ML Platform Go", "собеседование"),
         app_row("1005", "R1", "2026-11-10", "Альфа-Банк", "Go Developer", "собеседование"),
     ]
-    storage.save_applications(apps, data_dir)
+    ws.storage.save_applications(apps)
     vacs = [
         vac_row("1001", "R1", "Ozon Tech", "Senior Go Developer", "отклик"),
         vac_row("1002", "R1", "Сбер. IT", "AI Engineer LLM", "рассматриваю"),
@@ -61,8 +65,8 @@ def setup():
         vac_row("1004", "R1", "VK", "ML Platform Go", "собеседование"),
         vac_row("1005", "R1", "Альфа-Банк", "Go Developer", "ответ"),
     ]
-    storage.save_vacancies(vacs, data_dir)
-    return data_dir
+    ws.storage.save_vacancies(vacs)
+    return ws
 
 
 def neg_file(path, items, chats=None):
@@ -79,25 +83,41 @@ def item(vid, title, company, status):
 
 
 def main():
-    data_dir = setup()
+    ws = setup()
     scratch = tempfile.mkdtemp(prefix="sync_scratch_")
 
     # --- advance(): чистая логика переходов
-    check(sn.advance("отправлен", "просмотрен", sn.APP_RANK, sn.APP_TERMINAL) == "просмотрен",
+    check(status.advance_status("отправлен", "просмотрен",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) == "просмотрен",
           "advance: отправлен -> просмотрен")
-    check(sn.advance("просмотрен", "отправлен", sn.APP_RANK, sn.APP_TERMINAL) is None,
+    check(status.advance_status("просмотрен", "отправлен",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) is None,
           "advance: без отката (просмотрен <- отправлен)")
-    check(sn.advance("отказ", "просмотрен", sn.APP_RANK, sn.APP_TERMINAL) is None,
+    check(status.advance_status("отказ", "просмотрен",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) is None,
           "advance: терминальный отказ не меняется")
-    check(sn.advance("собеседование", "отказ", sn.APP_RANK, sn.APP_TERMINAL) == "отказ",
+    check(status.advance_status("собеседование", "отказ",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) == "отказ",
           "advance: собеседование -> отказ")
-    check(sn.advance("", "просмотрен", sn.APP_RANK, sn.APP_TERMINAL) == "просмотрен",
+    check(status.advance_status("", "просмотрен",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) == "просмотрен",
           "advance: пустой статус -> значение ленты")
-    check(sn.advance("собеседование", "собеседование", sn.APP_RANK, sn.APP_TERMINAL) is None,
+    check(status.advance_status("собеседование", "собеседование",
+                                status.APPLICATION_STATUS_RANK,
+                                status.TERMINAL_APPLICATION_STATUSES) is None,
           "advance: тот же ранг -> без изменений")
-    check(sn.advance("рассматриваю", "ответ", sn.VAC_RANK, sn.VAC_TERMINAL) == "ответ",
+    check(status.advance_status("рассматриваю", "ответ",
+                                status.VACANCY_STATUS_RANK,
+                                status.TERMINAL_VACANCY_STATUSES) == "ответ",
           "advance(vac): рассматриваю -> ответ")
-    check(sn.advance("отклик", "отклик", sn.VAC_RANK, sn.VAC_TERMINAL) is None,
+    check(status.advance_status("отклик", "отклик",
+                                status.VACANCY_STATUS_RANK,
+                                status.TERMINAL_VACANCY_STATUSES) is None,
           "advance(vac): тот же ранг -> без изменений")
 
     # --- основной прогон
@@ -122,11 +142,11 @@ def main():
         item("1007", "Page Two Item", "Другая Компания", "Просмотрен"),  # дедуп/merge
     ])
 
-    res = sn.sync([f1, f2], data_dir)
+    res = sn.sync([f1, f2], ws.storage)
     check(res["status"] == "ok", "sync: status ok")
     check(res["items_total"] == 7, "sync: items_total 7 (6 + 1 со второй страницы)")
 
-    apps = storage.load_applications(data_dir)
+    apps = ws.storage.load_applications()
     by_id = {}
     for r in apps:
         by_id.setdefault(r["вакансия_id"], []).append(r)
@@ -139,12 +159,12 @@ def main():
 
     # 1002: просмотрен -> приглашение; vac: рассматриваю -> ответ
     check(by_id["1002"][0]["статус"] == "приглашение", "1002: -> приглашение")
-    v1002 = storage.find_vacancy("1002", "R1", data_dir)
+    v1002 = ws.storage.find_vacancy("1002", "R1")
     check(v1002["статус"] == "ответ", "1002 vac: рассматриваю -> ответ")
 
     # 1003: отказ — терминальный, не меняется
     check(by_id["1003"][0]["статус"] == "отказ", "1003: терминальный отказ не меняется")
-    v1003 = storage.find_vacancy("1003", "R2", data_dir)
+    v1003 = ws.storage.find_vacancy("1003", "R2")
     check(v1003["статус"] == "отказ", "1003 vac: отказ не меняется")
 
     # 1004: уже собеседование — без изменений
@@ -152,7 +172,7 @@ def main():
 
     # 1005: собеседование -> отказ; vac: ответ -> отказ
     check(by_id["1005"][0]["статус"] == "отказ", "1005: -> отказ")
-    v1005 = storage.find_vacancy("1005", "R1", data_dir)
+    v1005 = ws.storage.find_vacancy("1005", "R1")
     check(v1005["статус"] == "отказ", "1005 vac: ответ -> отказ")
 
     # unmatched
@@ -168,20 +188,21 @@ def main():
     check(chats["c3"]["needs_attention"] is True, "chat c3: отказ в чате — needs_attention")
 
     # --- идемпотентность
-    res2 = sn.sync([f1, f2], data_dir)
+    res2 = sn.sync([f1, f2], ws.storage)
     check(res2["applications_updated"] == [], "повторный прогон: applications без изменений")
     check(res2["vacancies_updated"] == [], "повторный прогон: vacancies без изменений")
 
     # --- dry-run не пишет
-    before = open(storage.applications_path(data_dir), encoding="utf-8").read()
+    app_path = os.path.join(ws.data_dir_path, "applications.csv")
+    before = open(app_path, encoding="utf-8").read()
     f3 = os.path.join(scratch, "neg_p3.json")
     neg_file(f3, [item("1004", "ML Platform Go", "VK", "Выход на работу")])
-    res3 = sn.sync([f3], data_dir, dry_run=True)
-    after = open(storage.applications_path(data_dir), encoding="utf-8").read()
+    res3 = sn.sync([f3], ws.storage, dry_run=True)
+    after = open(app_path, encoding="utf-8").read()
     check(before == after, "dry-run: файл не изменён")
     check(len(res3["applications_updated"]) == 1, "dry-run: изменения посчитаны")
     check(res3["applications_updated"][0]["new"] == "оффер", "dry-run: собеседование -> оффер")
-    check(all(r["статус"] != "оффер" for r in storage.load_applications(data_dir)
+    check(all(r["статус"] != "оффер" for r in ws.storage.load_applications()
               if r["вакансия_id"] == "1004"),
           "dry-run: CSV реально не записан")
 
