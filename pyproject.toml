@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-job-hunter"
+version = "0.1.0"
+description = "AI job hunting SaaS: core (pipeline/storage/LLM/sources) + FastAPI backend + Next.js frontend"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.1",
+    "alembic>=1.13",
+    "httpx>=0.27",
+    "playwright>=1.45",
+    "redis>=5.0",
+    "cryptography>=42.0",
+    "pyjwt>=2.8",
+    "argon2-cffi>=23.1",
+    "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "import-linter>=1.27",
+    "types-redis",
+]
+
+[tool.setuptools.packages.find]
+include = ["core*", "backend*"]
+exclude = ["backend.alembic*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# scripts/ — legacy-пайплайн (не трогаем; этап 2 переносит в core/ и подключает к линту)
+extend-exclude = ["data", ".scratch", "frontend", "infra", "plans", "docs", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.mypy]
+python_version = "3.12"
+mypy_path = "."
+packages = ["core", "backend"]
+ignore_missing_imports = true
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = false
+exclude = ["^scripts/", "^frontend/", "^infra/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.importlinter]
+root_packages = ["core", "backend"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "backend может импортировать core; core не знает про backend"
+type = "forbidden"
+source_modules = ["core"]
+forbidden_modules = ["backend"]
+
+[[tool.importlinter.contracts]]
+name = "core не знает про FastAPI (веб-слой)"
+type = "forbidden"
+source_modules = ["core"]
+forbidden_modules = ["fastapi"]

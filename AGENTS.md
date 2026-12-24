@@ -5,9 +5,12 @@
 ## Проект
 Автоматизация поиска работы на hh.ru через ИИ-агента: непрерывный поиск релевантных вакансий, выборочные отклики, итеративное улучшение резюме по метрикам (просмотры, приглашения). Долгоиграющий процесс: каждый цикл фиксируется в журналах, следующий цикл (и ИИ) видят историю.
 
+Параллельно ведётся превращение личного пайплайна в SaaS (лэндинг + личный кабинет + multi-user + BYO-LLM + мульти-сурсность): генплан — `plans/product_plan.md`, этапы — `plans/stages/01…09-*.md` (статусы обновлять по мере выполнения), архитектурные решения — `docs/architecture.md`.
+
 ## Точка входа
 - **Первый запуск** (нет персональных файлов `data/PROFILE.md`, `data/*.csv`, `data/*.md`): скилл **`hh-init`** — создать их из шаблонов `*.example.*` и заполнить.
 - **Запуск цикла:** читать **`docs/process.md`** — порядок шагов (1 → 2 → отклики по сигналу → 3 → 4) и ссылки на процессные скиллы.
+- **SaaS-разработка:** текущий этап — `plans/stages/NN-*.md` (статус «в работе»/«готово» + критерии приёмки), решения — `docs/architecture.md`; слои: `core/` (ядро, без fastapi), `backend/` (FastAPI + Alembic + Celery), `frontend/` (Next.js), `infra/` (Docker/скрипты), `scripts/` (legacy-пайплайн, не ломать).
 - **Скиллы** (рабочие инструкции по шагам, `.agents/skills/`):
   - `hh-check-applications` — шаг 1: проверка откликов (приглашения/ответы)
   - `hh-vacancy-search` — шаг 2: поиск и исследование вакансий, топ-10
@@ -133,8 +136,31 @@
 | `.opencode/agents/{hh-scraper,resume-critic}.md` | Субагенты: батчевый парсинг вакансий / read-only ревью резюме |
 | `.opencode/commands/{hh-init,hh-cycle,hh-check,hh-apply}.md` | Slash-команды opencode: инициализация / цикл / проверка откликов / отклики |
 | `.opencode/plugins/hh-guardrails.ts` | Плагин guardrails: `tool.execute.before` → `guard_check.py` (блок отклика), `tool.execute.after` → `validate_data.py` (предупреждение о схеме CSV) |
+| `plans/product_plan.md` | Генплан SaaS-превращения (цели, архитектура, этапы, решения) |
+| `plans/stages/01…09-*.md` | Этапы SaaS-разработки: задачи + критерии приёмки; статусы обновлять по мере выполнения |
+| `docs/architecture.md` | Архитектурные решения SaaS (платформа, слои, сети, env, образы, данные) |
+| `pyproject.toml` | Упаковка Python (core + backend.app), зависимости, конфиги ruff/mypy/pytest/import-linter |
+| `core/` | Доменное ядро SaaS (модели, storage, pipeline, LLM, sources); не зависит от fastapi (import-linter) |
+| `backend/` | FastAPI-приложение: `app/` (config/main/db/models), `alembic/` (миграции), `Dockerfile`, `entrypoint.sh` (alembic upgrade head → uvicorn) |
+| `frontend/` | Next.js 15 (App Router, TS): `app/` (layout, page, healthz), `lib/api.ts` (клиент API), `Dockerfile` (standalone) |
+| `infra/docker/browser/` | Dockerfile + entrypoint браузера (Xvfb :99, x11vnc :5901, Chromium CDP :9222) |
+| `infra/scripts/gen_secrets.py` | Генерация секретов .env (JWT_SECRET, FERNET_KEY, POSTGRES_PASSWORD) |
+| `docker-compose.yml` | Полный стек: postgres, redis, api (host-сеть), web (bridge), browser (host-сеть); env из `${ENV_FILE:-.env.dev}` |
+| `docker-compose.dev.yml` | Dev-оверрайды: hot-reload api + verbose-логи |
+| `.env.example` | Шаблон переменных окружения (единственный env в git); `.env.dev/.env.test/.env.prod` — gitignored |
+| `.github/workflows/ci.yml` | CI: ruff + mypy + lint-imports + alembic + pytest; lint + typecheck + build фронтенда; сборка образов |
+| `.github/workflows/deploy.yml` | Деплой compose+ssh: сборка/пуш образов в GHCR → dev (push main) / prod (tag v*, manual approval) |
+| `tests/` | Pytest: обёртки legacy-тестов `scripts/test_*.py` (subprocess, exit 0) |
 
 ## Команды
+**SaaS (dev):**
+- `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"` — локальное окружение (PEP 668: без venv pip не ставит).
+- `.venv/bin/ruff check .` / `.venv/bin/mypy` / `.venv/bin/lint-imports` / `.venv/bin/pytest` — качество и тесты (testpaths=tests).
+- `cp .env.example .env.dev && docker compose up -d` — полный стек (web/api/postgres/redis/browser); dev-оверрайды: `-f docker-compose.yml -f docker-compose.dev.yml`.
+- `docker compose ps` (healthy), `curl localhost:8000/healthz`, `curl localhost:8000/readyz` — проверка.
+- `python3 infra/scripts/gen_secrets.py --file .env.prod` — секреты.
+
+**Личный пайплайн:**
 - `python3 scripts/stats.py [--date YYYY-MM-DD]` — генерация `data/stats.md` из `data/*.csv` (детерминированно; файл не редактировать вручную).
 - `python3 scripts/analyze_requirements.py` — динамика требований по `data/vacancies_research.csv` (частоты по слоям, новые по месяцам).
 - `python3 scripts/merge_vacancies.py .scratch/vac/*.json` — мерж/дедуп извлечений поиска + KNOWN-флаги из CSV.
@@ -151,7 +177,7 @@
 - `python3 scripts/merge_classified.py --pattern ".scratch/vac/cls_r1_*.json" --out .scratch/vac/classified_r1.json --json` — мерж/дедуп частичных классификаций LLM.
 - `python3 scripts/sync_negotiations.py --files .scratch/vac/negotiations_p*.json --json` — шаг 1: синхронизация статусов откликов (forward-only).
 - `python3 scripts/record_apply.py --vacancy-id <id> --resume R1 --json` — запись отклика (guard → applications → vacancies).
-- Тесты: `python3 scripts/test_storage.py`, `python3 scripts/test_hh_text.py`, `python3 scripts/test_fetch_hh.py`, `python3 scripts/test_triage.py`, `python3 scripts/test_sync_negotiations.py`, `python3 scripts/test_record_apply.py`, `python3 scripts/test_pipeline.py`.
+- Тесты: `python3 scripts/test_storage.py`, `python3 scripts/test_hh_text.py`, `python3 scripts/test_fetch_hh.py`, `python3 scripts/test_triage.py`, `python3 scripts/test_triage_llm.py`, `python3 scripts/test_sync_negotiations.py`, `python3 scripts/test_record_apply.py`, `python3 scripts/test_pipeline.py`, `python3 scripts/test_merge_classified.py` (или `.venv/bin/pytest`).
 - Playwright MCP: `scripts/extract_search.js`, `scripts/extract_vacancy.js` (через `page.evaluate`), `scripts/batch_extract.js` (через `run_code_unsafe`, заполнить `IDS`), `scripts/extract_negotiations.js` (лента переговоров).
 
 ## Ключевые пути
@@ -169,11 +195,11 @@
 - Отчёт по резюме hh.ru: `data/hh-resumes-report.md`
 - Профиль браузера: `/home/ayaal/.pw-mcp-profile`
 - VNC-пароль (plaintext): `~/.vnc/vnc-password.txt`
-- Docker: `Dockerfile`, `docker-compose.yml`, `entrypoint.sh` (корень проекта); история миграции: `.scratch/docker/MIGRATION.md`
+- Docker: `docker-compose.yml` (полный стек), `backend/Dockerfile`, `frontend/Dockerfile`, `infra/docker/browser/{Dockerfile,entrypoint.sh}`; история миграции: `.scratch/docker/MIGRATION.md`
 - Лог Remmina: `/tmp/remmina_log_file.log`
 
 ## Инфраструктура
-Браузерный стек (сервер без десктопа) — docker-compose, контейнер `hh-browser` (образ `hh-playwright-browser:local`, база `mcr.microsoft.com/playwright:v1.64.1-noble`):
+Браузерный стек (сервер без десктопа) — docker-compose (полный стек, см. `docker-compose.yml`), сервис `browser` (образ `hh-playwright-browser:local`, база `mcr.microsoft.com/playwright:v1.64.1-noble`; Dockerfile: `infra/docker/browser/`):
 - `entrypoint.sh` (PID 1): Xvfb `:99` (1920×1080×24, wait-loop `xdpyinfo`) → x11vnc `:5901` (localhost, пароль `~/.vnc/passwd`) → Chromium с CDP `:9222` (`--user-data-dir /home/pwuser/pw-profile` = bind `~/.pw-mcp-profile`, `DISPLAY=:99`, `--no-sandbox`)
 - `network_mode: host` — CDP на `127.0.0.1:9222` хоста (Chrome 136+ биндит DevTools только на loopback, `--remote-debugging-address` игнорируется), VNC на `127.0.0.1:5901`
 - `user: "1000:1000"` — профиль `~/.pw-mcp-profile` принадлежит uid 1000 (pwuser в образе = uid 1001 → EACCES)
@@ -182,9 +208,10 @@
 
 | Компонент | Назначение | Проверка |
 |---|---|---|
-| `hh-browser` (контейнер) | Xvfb :99 + x11vnc :5901 + Chromium CDP :9222 | `python3 scripts/cdp_actions.py status` (exit 0 = работает); `docker compose ps` (healthy) |
+| `browser` (контейнер) | Xvfb :99 + x11vnc :5901 + Chromium CDP :9222 | `python3 scripts/cdp_actions.py status` (exit 0 = работает); `docker compose ps` (healthy) |
 
-Запуск (после перезагрузки/впервые): `cd /home/ayaal/app/hh && docker compose up -d` (автозапуск: `restart: unless-stopped`). Логи: `docker logs hh-browser`. Перезапуск: `docker compose restart` (смена конфига — `up -d --force-recreate`).
+Запуск (после перезагрузки/впервые): `cd /home/ayaal/app/ai-job-hunter && docker compose up -d` (автозапуск: `restart: unless-stopped`). Логи: `docker logs browser`. Перезапуск: `docker compose restart` (смена конфига — `up -d --force-recreate`).
+Миграция со старого контейнера `hh-browser`: остановить его, поднять сервис `browser` (тот же образ и mounts), проверить CDP `curl localhost:9222/json/version`.
 Капча (exit 2) → решить вручную через VNC (Remmina), затем повторить команду.
 Один профиль браузера на всё окружение: не запускать второй Chromium на `~/.pw-mcp-profile` (lock-конфликт).
 Старые systemd-юниты — disabled + masked (файлы в `~/.config/systemd/user.bak/`); откат: `docker compose down && systemctl --user unmask xvfb x11vnc hh-browser && mv ~/.config/systemd/user.bak/{xvfb,hh-browser,x11vnc}.service ~/.config/systemd/user/ && systemctl --user enable --now xvfb x11vnc hh-browser`.

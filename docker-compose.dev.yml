@@ -1,0 +1,14 @@
+# Dev-оверрайды: docker compose -f docker-compose.yml -f docker-compose.dev.yml up
+# - api: hot-reload (uvicorn --reload) + монтирование исходников
+# - verbose-логи
+
+services:
+  api:
+    environment:
+      LOG_LEVEL: DEBUG
+      UVICORN_EXTRA_ARGS: --reload
+      # смонтированные исходники (/app) имеют приоритет над pip-пакетом в site-packages
+      PYTHONPATH: /app
+    volumes:
+      - ./core:/app/core
+      - ./backend:/app/backend

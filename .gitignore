@@ -11,3 +11,25 @@ data/*
 # Кэш байткода Python (создаётся при запуске scripts/*.py)
 __pycache__/
 *.pyc
+
+# Env-файлы (в git только .env.example)
+.env
+.env.dev
+.env.test
+.env.prod
+
+# Python: venv, кэши, артефакты сборки
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.coverage
+
+# Node (дублирует frontend/.gitignore)
+node_modules/
+.next/
+out/
+*.tsbuildinfo

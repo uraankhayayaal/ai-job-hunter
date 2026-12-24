@@ -60,23 +60,25 @@
 ## Требования
 
 - **ИИ-агент:** [opencode](https://opencode.ai) / Codex / Claude Code
-- **Docker** — браузерный стек (контейнер `hh-browser`: Xvfb + x11vnc + Chromium с CDP `:9222`)
-- **Playwright MCP** — браузерная автоматизация hh.ru (подключается к `hh-browser` через `--cdp-endpoint http://localhost:9222`)
+- **Docker + Docker Compose** — полный стек: `web` (Next.js), `api` (FastAPI), `postgres`, `redis`, `browser` (Xvfb + x11vnc + Chromium с CDP `:9222`)
+- **Playwright MCP** — браузерная автоматизация hh.ru (подключается к сервису `browser` через `--cdp-endpoint http://localhost:9222`)
 - **Аккаунт hh.ru** — залогинен в персистентном профиле браузера (логин сохраняется между сессиями)
-- **Python 3** — детерминированный пайплайн (триаж, HTTP-сбор деталей, топ-10 по `fit_score`), статистика и анализ
+- **Python 3.12+** — детерминированный пайплайн (триаж, HTTP-сбор деталей, топ-10 по `fit_score`), статистика и анализ; SaaS-ядро (`core/`)
+- **Node.js 22+** — фронтенд (Next.js 15)
 - *(опционально)* Remmina (VNC-клиент) — для ручного решения капчи в headed-браузере
 
 ## Установка
 
 1. **Клонируйте репозиторий**
    ```bash
-   git clone <repo-url> && cd hh
+   git clone <repo-url> && cd ai-job-hunter
    ```
-2. **Запустите браузер** (docker): `docker compose up -d` — контейнер `hh-browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с CDP `:9222`, профиль `~/.pw-mcp-profile`).
-3. **Настройте Playwright MCP**: подключите к этому браузеру через `--cdp-endpoint http://localhost:9222` (не запускает свой; логин hh.ru сохраняется в профиле между сессиями).
-4. **Залогиньтесь в hh.ru** в этом профиле (через агента или вручную).
-5. **Создайте персональные файлы** — попросите агента выполнить скилл `hh-init`: он создаст `data/PROFILE.md`, `data/*.csv`, `data/*.md` из шаблонов `*.example.*`.
-6. **Заполните `data/PROFILE.md`** — текущая работа, цели, критичные ограничения, резюме (R1/R2), исключённые компании.
+2. **Создайте env-файл**: `cp .env.example .env.dev` (при конфликте портов на хосте поменяйте `WEB_PORT`/`API_PORT`/`POSTGRES_PORT`; секреты: `python3 infra/scripts/gen_secrets.py --file .env.dev`).
+3. **Поднимите стек**: `docker compose up -d` — сервисы `web` (:3000), `api` (:8000), `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с CDP `:9222`, профиль `~/.pw-mcp-profile`). Проверка: `docker compose ps` (healthy), `curl localhost:8000/healthz`.
+4. **Настройте Playwright MCP**: подключите к браузеру через `--cdp-endpoint http://localhost:9222` (не запускает свой; логин hh.ru сохраняется в профиле между сессиями).
+5. **Залогиньтесь в hh.ru** в этом профиле (через агента или вручную).
+6. **Создайте персональные файлы** — попросите агента выполнить скилл `hh-init`: он создаст `data/PROFILE.md`, `data/*.csv`, `data/*.md` из шаблонов `*.example.*`.
+7. **Заполните `data/PROFILE.md`** — текущая работа, цели, критичные ограничения, резюме (R1/R2), исключённые компании.
 
 ## Быстрый старт
 
@@ -93,7 +95,14 @@
 | `config.json` | Параметры процесса (цели, кулдауны, окна) |
 | `data/` | Персональные данные (профиль, резюме, отклики, статистика) — **в `.gitignore`** |
 | `scripts/` | Детерминированный пайплайн (триаж, HTTP-сбор деталей, мерж классификации, топ-10), статистика, анализ требований, извлечение данных с hh.ru |
-| `Dockerfile`, `docker-compose.yml`, `entrypoint.sh` | Браузерный стек (контейнер `hh-browser`: Xvfb + x11vnc + Chromium CDP `:9222`) |
+| `core/` | Доменное ядро SaaS (модели, storage, pipeline, LLM, sources) — без fastapi |
+| `backend/` | FastAPI-приложение (API, auth, workers), Alembic-миграции, `Dockerfile` |
+| `frontend/` | Next.js 15 (лэндинг + личный кабинет), `Dockerfile` (standalone) |
+| `infra/` | Docker-образ браузера, lint, скрипты (gen_secrets) |
+| `plans/` | Генплан SaaS (`product_plan.md`) + этапы 01–09 с критериями приёмки |
+| `docs/architecture.md` | Архитектурные решения SaaS (платформа, слои, сети, данные) |
+| `docker-compose.yml` | Полный стек: web, api, postgres, redis, browser |
+| `.github/workflows/` | CI (ruff/mypy/pytest/lint/build) и деплой compose+ssh (GHCR) |
 | `AGENTS.md` | Инструкция для ИИ-агентов |
 
 ## Приватность
@@ -102,10 +111,24 @@
 
 ## Статус
 
+Личный пайплайн:
+
 - [x] Исследование резюме на hh.ru (отчёт: 11 проблем + 10 рекомендаций)
 - [x] Проверка приватности: текущий работодатель не видит резюме
 - [x] Цикл 0: согласованные правки резюме применены
 - [ ] Цикл 1: первая неделя откликов (анализ релевантных вакансий + выборочные отклики, отслеживание приглашений)
+
+SaaS-превращение (генплан: `plans/product_plan.md`, этапы: `plans/stages/`):
+
+- [ ] Этап 1: архитектурная база (монорепо, docker-compose, `.env.*`, CI/CD)
+- [ ] Этап 2: core-библиотека + Postgres + LLM-слой (headless-цикл)
+- [ ] Этап 3: бэкенд API + auth + job runner (SSE)
+- [ ] Этап 4: браузерный пул на пользователя + noVNC (капча)
+- [ ] Этап 5: ЛК MVP (дашборд, вакансии, отклики, настройки)
+- [ ] Этап 6: лэндинг + онбординг
+- [ ] Этап 7: мульти-сурсность — ХабрКарера
+- [ ] Этап 8: мульти-сурсность — GetMatch
+- [ ] Этап 9: монетизация + open-core + масштабирование
 
 ## Для ИИ-агентов
 

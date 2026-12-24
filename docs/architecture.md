@@ -1,0 +1,114 @@
+# Архитектура ai-job-hunter (SaaS)
+
+Документ фиксирует решения генплана (`plans/product_plan.md`) и их обоснование.
+Обновляется по мере реализации этапов.
+
+## 1. Платформа деплоя: compose + ssh (не k8s)
+
+**Решение:** один сервер, `docker compose` (5 сервисов), деплой по SSH из GitHub Actions.
+
+Обоснование:
+- Продукт — self-hosted open-core: пользователь должен разворачивать то же самое
+  одной командой (`docker compose up`). K8s-манифесты для одного сервера — избыточны.
+- Браузерный сервис (Chromium CDP) — stateful, с bind-mount профиля; в k8s это
+  PV + hostNetwork-акробатика. На одном сервере — просто bind-mount.
+- Мульти-тенантность на уровне БД (tenant_id) — без горизонтального шардинга
+  инфраструктура не нужна.
+
+Точки роста (когда упрёмся):
+- api stateless (сессии в Redis, секреты в БД) → горизонтальный масштаб api за LB;
+- browser — пул контейнеров (по 1 Chromium) с очередью задач в Redis (этап 9);
+- postgres — репликация/бэкапы (pgBackRest/WAL-G) при росте данных.
+
+## 2. Слои и границы
+
+```
+core/        — доменное ядро: модели, storage, pipeline, LLM-клиент, sources.
+               НЕ зависит от fastapi/uvicorn (проверяется import-linter).
+backend/     — HTTP-слой: FastAPI app, API routes, auth, workers (Celery),
+               alembic-миграции. Зависит от core.
+frontend/    — Next.js 15 (App Router, TypeScript): лэндинг + ЛК.
+infra/       — Docker (browser), lint, скрипты (gen_secrets).
+scripts/     — legacy-пайплайн (персональный режим). Этап 2: логика
+               переезжает в core/, остаются CLI-обёртки.
+data/        — персональные данные (CSV) — gitignored. SaaS-данные — в Postgres.
+```
+
+Правила:
+- `core` не импортирует `backend`, `fastapi`, `celery` (контракт import-linter).
+- `backend` не читает `data/*.csv` напрямую — только через core/storage.
+- Персональный режим (scripts/) и SaaS-режим (backend) используют один core.
+
+## 3. Сети и порты
+
+| Сервис | Сеть | Порты наружу | Примечание |
+|---|---|---|---|
+| web | bridge | `${WEB_PORT:-3000}` | Next.js standalone, non-root |
+| api | **host** | `${API_PORT:-8000}` | host-сеть: ходит в pg/redis через localhost |
+| postgres | bridge | `127.0.0.1:${POSTGRES_PORT:-5432}` | только loopback |
+| redis | bridge | `127.0.0.1:${REDIS_PORT:-6379}` | только loopback |
+| browser | **host** | 9222 (CDP), 5901 (VNC) | Chrome 136+ биндит CDP только на loopback, `--remote-debugging-address` игнорируется → host-сеть обязательна |
+
+- web (bridge) обращается к api через `host.docker.internal` (extra_hosts: host-gateway).
+- `NEXT_PUBLIC_API_URL` — bake-ится в фронтенд при сборке (build-arg).
+- Конфликты портов на хосте решаются через env-файлы (см. ниже), compose-файл
+  не меняется.
+- api (host-сеть) слушает на всех интерфейтах хоста (web должен его видеть через
+  host-gateway). В prod — закрыть наружу файрволом/реверс-прокси (наружу только
+  web :3000 и vnc :5901 в dev).
+
+## 4. Env-файлы
+
+| Файл | В git | Назначение |
+|---|---|---|
+| `.env.example` | да | шаблон всех переменных + документация |
+| `.env.dev` | нет | локальная разработка (на этом хосте: 3001/8001/5433) |
+| `.env.test` | нет | CI (фиктивные секреты) |
+| `.env.prod` | нет | продакшен (секреты — `gen_secrets.py`) |
+
+Compose читает `${ENV_FILE:-.env.dev}` (`required: false`). Секреты:
+`python3 infra/scripts/gen_secrets.py --file .env.prod` (JWT_SECRET, FERNET_KEY,
+POSTGRES_PASSWORD). В prod пустые `JWT_SECRET`/`FERNET_KEY` → fail-fast при старте
+(`backend/app/config.py`).
+
+## 5. Образы и реестр
+
+- Локально: `ai-job-hunter-api:local`, `ai-job-hunter-web:local`,
+  `hh-playwright-browser:local` (build из compose).
+- CI/деплой: GHCR `ghcr.io/<owner>/ai-job-hunter-{api,web,browser}:<tag>`;
+  теги — `latest` + commit/tag. Переменные `API_IMAGE`/`WEB_IMAGE`/`BROWSER_IMAGE`
+  подставляются на сервере при деплое.
+- Браузерный образ — `mcr.microsoft.com/playwright:v1.64.1-noble` (Xvfb :99,
+  x11vnc :5901, Chromium CDP :9222, профиль `/home/pwuser/pw-profile`).
+
+## 6. Данные
+
+- **SaaS:** Postgres 16 (SQLAlchemy + Alembic), Redis 7 (сессии, очереди Celery,
+  кэш). Схему ведут миграции (`backend/alembic/`), базовая — `meta` (key-value,
+  `schema_version`).
+- **Персональный режим:** CSV в `data/` (storage.py, атомарная запись). Этап 2 —
+  миграция CSV→SQL (скрипт + обратный экспорт), после чего `data/` остаётся
+  только для legacy-совместимости.
+- Секреты пользователей (LLM API keys, cookies hh.ru) — Fernet-шифрование,
+  ключ — `FERNET_KEY`.
+
+## 7. Мульти-сурсность (этап 7)
+
+`core/sources/` — интерфейс `Source` (search/fetch_details/apply/extract_negotiations)
++ реализация `hh` (перенос логики fetch_hh/cdp_actions). Новые источники —
+plug-in без изменения ядра.
+
+## 8. Миграция с текущего окружения
+
+1. Остановить старый контейнер `hh-browser` (image `hh-playwright-browser:local`).
+2. `docker compose up -d browser` — новый сервис с тем же образом, теми же
+   mounts (профиль `~/.pw-mcp-profile`, VNC-passwd `~/.vnc/passwd`).
+3. Проверить: `curl http://localhost:9222/json/version`, VNC :5901.
+4. Личный пайплайн (`scripts/`) продолжает работать без изменений (CDP :9222).
+
+## 9. Что НЕ делаем (осознанно)
+
+- Не делаем k8s, не делаем микросервисы (монолит api + worker-процессы).
+- Не делаем отдельный BFF — Next.js ходит в API напрямую (CORS).
+- Не делаем OAuth-провайдеров в этапе 1 — email+password (argon2) + JWT.
+- Не фильтруем вакансии по вилке (правило процесса: сигнал вилки — из приглашений).
