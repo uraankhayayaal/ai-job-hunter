@@ -10,8 +10,14 @@
 //     Для следующей страницы оркестратор кликает кнопку пагинации и повторяет evaluate.
 //   - Чтобы получить список чатов (chats), сначала открыть кнопку «Чаты» в шапке
 //     (виджет chatik рендерит список после открытия). Список виртуализирован —
-//     видны верхние ~11 чатов; при необходимости прокрутить.
+//     видны верхние ~10 чатов; скрипт сам прокручивает скроллер от scrollTop=0
+//     до конца и дедуплицирует по chat_id.
 //   - В бейджах статуса встречается U+00A0 (nbsp, «Не просмотрен») — нормализуется.
+//   - DOM (редизайн 24.12): карточка фидов — div[data-qa="negotiations-item"] внутри li;
+//     поля — [data-qa="negotiations-item-vacancy|company|date"], статус —
+//     [data-qa^="negotiations-tag"] (текст с причиной, напр. «Отказ: не подошли»);
+//     ID вакансии — только из опциональной referral-ссылки a[href*="/vacancy/"]
+//     (у части карточек ссылки нет — id остаётся пустым, строку НЕ пропускать).
 //
 // Возвращает: {url, page, total, tabs, count, pages, items, chats}
 //   - page — текущая страница (aria-current в nav-кнопках)
@@ -20,7 +26,7 @@
 //   - items — карточки фидов текущей страницы: {id, title, company, status, date}
 //     status ∈ Не просмотрен / Просмотрен / Приглашение / Собеседование / Отказ / Выход на работу
 //   - chats — чаты виджета (если открыт): {chat_id, title, company, time, last_message}
-() => {
+async () => {
   const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
   const STATUSES = ['Не просмотрен', 'Просмотрен', 'Приглашение', 'Собеседование', 'Отказ', 'Выход на работу'];
 
@@ -43,40 +49,59 @@
   }
   const pages = navBtns.map(b => norm(b.textContent)).filter(t => /^\d+$/.test(t));
 
-  // Фид откликов: первый ul/ol со ссылками negotiation_list
+  // Фид откликов: первый ul/ol, чьи li содержат div[data-qa="negotiations-item"]
   // (дискриминатор от виджета «Вам подойдут эти вакансии»)
-  const lists = [...document.querySelectorAll('ul, ol')];
-  const feed = lists.find(l => l.querySelector('a[href*="/vacancy/"][href*="negotiation_list"]'));
   const items = [];
-  if (feed) {
-    for (const li of feed.querySelectorAll(':scope > li')) {
-      const va = li.querySelector('a[href*="/vacancy/"]');
-      const id = va ? (va.href.match(/vacancy\/(\d+)/) || [])[1] : '';
-      if (!id) continue;
-      const title = norm(va.textContent);
-      const ea = li.querySelector('a[href*="/employer/"]');
-      const company = ea ? norm(ea.textContent) : '';
-      const tm = li.querySelector('time');
-      const date = tm ? norm(tm.textContent) : '';
-      const btn = li.querySelector(':scope > button');
-      const head = norm(btn ? btn.textContent : li.textContent);
+  for (const list of document.querySelectorAll('ul, ol')) {
+    const lis = [...list.querySelectorAll(':scope > li')];
+    if (!lis.some(li => li.querySelector(':scope > [data-qa="negotiations-item"]'))) continue;
+    for (const li of lis) {
+      const card = li.querySelector(':scope > [data-qa="negotiations-item"]');
+      if (!card) continue;
+      const va = card.querySelector('a[href*="/vacancy/"]');
+      const id = va ? ((va.href.match(/vacancy\/(\d+)/) || [])[1] || '') : '';
+      const tagEl = card.querySelector('[data-qa^="negotiations-tag"]');
+      const tagText = norm(tagEl ? tagEl.textContent : '');
       let status = '';
-      for (const s of STATUSES) if (head.startsWith(s)) { status = s; break; }
-      items.push({ id, title, company, status, date });
+      for (const s of STATUSES) if (tagText.startsWith(s)) { status = s; break; }
+      items.push({
+        id,
+        title: norm((card.querySelector('[data-qa="negotiations-item-vacancy"]') || {}).textContent),
+        company: norm((card.querySelector('[data-qa="negotiations-item-company"]') || {}).textContent),
+        status,
+        date: norm((card.querySelector('[data-qa="negotiations-item-date"]') || {}).textContent)
+      });
     }
+    break; // первый подходящий список — фид
   }
 
-  // Чаты виджета chatik (если открыт)
+  // Чаты виджета chatik (если открыт): виртуализированный список —
+  // прокрутка от scrollTop=0 до конца, дедуп по chat_id
   const chats = [];
-  for (const a of document.querySelectorAll('a[data-qa^="chatik-open-chat-"]')) {
-    const q = sel => { const el = a.querySelector('[data-qa="' + sel + '"]'); return el ? norm(el.textContent) : ''; };
-    chats.push({
-      chat_id: (a.getAttribute('data-qa').match(/chatik-open-chat-(\d+)/) || [])[1] || '',
-      title: q('chat-cell-title'),
-      company: q('chat-cell-subtitle'),
-      time: q('chat-cell-creation-time'),
-      last_message: q('chat-cell-last-message').slice(0, 200)
-    });
+  const seen = new Set();
+  const scroller = document.querySelector('div[class*="magritte-scroll-container"][class*="chats"]');
+  if (scroller) {
+    scroller.scrollTop = 0;
+    await new Promise(r => setTimeout(r, 300));
+    for (let i = 0; i < 50; i++) {
+      for (const a of scroller.querySelectorAll('a[data-qa^="chatik-open-chat-"]')) {
+        const m = (a.getAttribute('data-qa') || '').match(/chatik-open-chat-(\d+)/);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const cell = a.closest('[class*="chat-cell"]') || a;
+        const q = sel => norm((cell.querySelector('[data-qa="' + sel + '"]') || {}).textContent);
+        chats.push({
+          chat_id: m[1],
+          title: q('chat-cell-title'),
+          company: q('chat-cell-subtitle'),
+          time: q('chat-cell-creation-time'),
+          last_message: q('chat-cell-last-message').slice(0, 200)
+        });
+      }
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 5) break;
+      scroller.scrollTop += scroller.clientHeight;
+      await new Promise(r => setTimeout(r, 250));
+    }
   }
 
   return {
