@@ -14,9 +14,11 @@
 Чего скрипт НЕ делает (оркестратор, по порядку):
   - сам поиск: Playwright MCP, extract_search.js → .scratch/vac/r{N}_p*.json;
   - сбор деталей: python3 scripts/fetch_hh.py --queue .scratch/vac/triage_{resume}.json;
-  - LLM-классификацию деталей (3 слоя требований, релевантность, топ-10)
-    → JSON-массив [{id, req_common, req_key, req_niche, relevance, important, top10}];
-  - фазу research: python3 scripts/apply_triage.py --resume R{N} --classified PATH.
+  - LLM-классификацию деталей (3 слоя требований, релевантность, fit_score 1–10)
+    → JSON-массив [{id, req_common, req_key, req_niche, relevance, important, fit_score}]
+    → .scratch/vac/cls_{resume}_NN.json → scripts/merge_classified.py (мерж/дедуп);
+  - фазу research: python3 scripts/apply_triage.py --resume R{N} --classified PATH;
+  - топ-10: python3 scripts/pick_top10.py --resume R{N} --top 10 --json.
 
 Запуск:
   python3 scripts/pipeline.py [--resume R1|R2|both] [--search-dir DIR]

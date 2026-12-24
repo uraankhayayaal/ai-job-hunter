@@ -10,14 +10,16 @@
     статус меняется только из «не просмотрена».
   research (--classified PATH): строки data/vacancies_research.csv (append)
     + обновление data/vacancies.csv (исследовано, вилка, формат,
-    релевантность, 3 слоя, статус, топ10) по классификации LLM, присоединённой
-    к details_{resume}_*.json по id — вилка/формат/компания берутся
-    детерминированно из деталей, не из вывода LLM.
+    релевантность, 3 слоя, статус, fit_score) по классификации LLM,
+    присоединённой к details_{resume}_*.json по id — вилка/формат/компания
+    берутся детерминированно из деталей, не из вывода LLM.
     Статус не откатывается, если вакансия уже в конвейере откликов
     (отклик/ответ/собеседование/оффер/отказ/закрыта).
 
 Файл классификации — JSON-массив объектов (только интеллектуальные поля):
-  {id, req_common, req_key, req_niche, relevance, important, top10}
+  {id, req_common, req_key, req_niche, relevance, important, fit_score}
+  (fit_score — число 1..10; топ10 классификатором НЕ пишется — его
+  детерминированно ставит scripts/pick_top10.py)
 
 Запуск:
   python3 scripts/apply_triage.py --resume R1 [--classified PATH]
@@ -63,6 +65,15 @@ def derive_salary(d):
     if not s or "не указан" in s.lower():
         return "не указана"
     return s
+
+
+def parse_fit_score(val):
+    """Числовой fit_score из классификатора (1..10) или None."""
+    try:
+        n = int(str(val).strip())
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 10 else None
 
 
 def load_details(search_dir, resume):
@@ -173,8 +184,9 @@ def research_phase(classified, details_by_id, triage_by_id, resume, data_dir):
             "треб_нишевые": (c.get("req_niche") or "").strip(),
             "статус": new_status,
         }
-        if c.get("top10"):
-            rec["топ10"] = "да"
+        fs = parse_fit_score(c.get("fit_score"))
+        if fs is not None:
+            rec["fit_score"] = str(fs)
         storage.upsert_vacancy(rec, data_dir)
         storage.append_research_event({
             "дата": today, "id": vid, "резюме": resume,
@@ -184,7 +196,7 @@ def research_phase(classified, details_by_id, triage_by_id, resume, data_dir):
             "треб_нишевые": rec["треб_нишевые"],
             "вилка": salary, "формат": fmt,
             "релевантность": relevance,
-            "топ10": "да" if c.get("top10") else "",
+            "топ10": "",
         }, data_dir)
         storage.mark_processed(resume, [vid], data_dir=data_dir)
         n += 1

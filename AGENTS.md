@@ -17,6 +17,13 @@
   - `hh-init` — инициализация (первый запуск)
   - `hh-infra` — инфраструктура (браузер CDP :9222, Xvfb :99, x11vnc, Remmina)
 
+## Правила Bash
+Жёсткие правила вызовов bash (локальная модель часто натыкается на отказы пермишенов):
+- **Запрещено `rg`** — только `grep` или Python-скрипты.
+- **Запрещено `python3 -c`** — разрешён только запуск файлов: `python3 scripts/<name>.py ...`.
+- **Запрещено объединять команды** через `;`, `&&`, `||` или пайпы `|` в одном вызове bash — один вызов bash = одна простая команда.
+- **Проверка состояния базы и топ-10** — всегда `python3 scripts/status.py --json` вместо ручного grep/wc по CSV.
+
 ## Субагенты и slash-команды
 **Субагенты** (`.opencode/agents/`, запускает оркестратор):
 - `@hh-scraper` — батчевый парсинг вакансий hh.ru (шаг 2): открывает страницы в своём контексте, извлекает детали (вилка, 3 слоя требований, формат) и возвращает агрегированный JSON. Стоп-правила: ≤2 попытки на закрытие модалки/пагинации; капча → стоп батча + сохранение прогресса + запрос ручного ввода (Xvfb/VNC); закрытие вкладок Playwright после каждой пачки. Поиск: после каждой страницы — `scripts/known_check.py --file` (exit 10 → стоп пагинации). Фолбэк для детерминированного HTTP-пути (`scripts/fetch_hh.py`) при капче/ошибках.
@@ -55,13 +62,14 @@
 
 ## Контракты данных
 ### `data/vacancies.csv`
-`id, резюме, найдено, исследовано, компания, вакансия, url, вилка, формат, релевантность, важное, треб_общие, треб_ключевые, треб_нишевые, статус, топ10, отклик, повтор_не_ранее, примечания`
+`id, резюме, найдено, исследовано, компания, вакансия, url, вилка, формат, релевантность, fit_score, важное, треб_общие, треб_ключевые, треб_нишевые, статус, топ10, отклик, повтор_не_ранее, примечания`
 - `резюме`: R1 / R2 — для какого резюме ведётся вакансия. Ключ — `id`+`резюме` (одна строка на пару «вакансия × резюме»; если вакансия подходит к обоим резюме — две строки)
 - `найдено` / `исследовано`: дата попадания в поиск / дата открытия и извлечения требований (пусто = в пуле, не открыта)
 - `треб_общие` / `треб_ключевые` / `треб_нишевые`: требования в 3 слоях (базовые для роли / ядро вакансии / редкие специфичные), фразы через `;`
 - `статус`: не просмотрена (в пуле) → проанализирована (открыта) → рассматриваю (релевантна, кандидат в топ-10) → отклик → ответ → собеседование → оффер / отказ / закрыта
 - `топ10`: «да» — отобрана для отклика (топ-10 на резюме)
 - `релевантность`: высокая / средняя / низкая (до открытия — «не оценена»)
+- `fit_score`: число 1–10 — соответствие кандидата вакансии (заполняет классификатор LLM; `pick_top10.py` сортирует по нему; до классификации — пусто)
 - `повтор_не_ранее`: дата, ранее которой повторный отклик не делается (отклик + 1 месяц)
 
 ### `data/applications.csv`
@@ -81,7 +89,7 @@
 | Файл | Назначение |
 |---|---|
 | `docs/process.md` | **Точка входа:** порядок цикла (1 → 2 → отклики → 3 → 4) + ссылки на процессные скиллы |
-| `config.json` | **Параметры процесса:** цели (100 вакансий на исследование, топ-10 на отклик, батчи ~10), период цикла (7 дней), кулдауны (повторный отклик 30 дней, поднятие резюме 7 ч), окно статистики (3 недели), `fetch.concurrency`/`fetch.jitter_max` (конкурентность HTTP-сбора), `search.early_exit_known_threshold` (early exit поиска) |
+| `config.json` | **Параметры процесса:** цели (100 вакансий на исследование, топ-10 на отклик, батчи ~10), период цикла (7 дней), кулдауны (повторный отклик 30 дней, поднятие резюме 7 ч), окно статистики (3 недели), `fetch.concurrency`/`fetch.delay_min`/`fetch.delay_max`/`fetch.batch_limit` (конкурентность и задержки HTTP-сбора), `search.early_exit_known_threshold` (early exit поиска) |
 | `data/PROFILE.md` | Профиль пользователя: текущая работа, цели, критичные ограничения. **Персональный** — в `.gitignore`, создаётся из `data/PROFILE.example.md` при инициализации (скилл `hh-init`) |
 | `data/PROFILE.example.md` | Шаблон `data/PROFILE.md` (плейсхолдеры) — в репозитории |
 | `data/vacancies.csv` | Локальная БД вакансий и истории откликов, **сгруппирована по резюме** (колонка `резюме`, ключ `id`+`резюме`). **Персональный** — в `.gitignore`, шаблон: `data/vacancies.example.csv` |
@@ -95,11 +103,11 @@
 | `.gitignore` | Персональные данные (`data/PROFILE.md`, `data/*.csv`, `data/*.md`) и временные файлы (`.scratch/`, `.playwright-mcp/`) — не коммитить |
 | `scripts/storage.py` | Базовый слой для `data/*.csv`/`state.json`/`PROFILE.md`: атомарная запись, единые ранги статусов, `advance_status` (forward-only) |
 | `scripts/hh_text.py` | HTML→строка, парсинг деталей вакансии (stdlib) |
-| `scripts/fetch_hh.py` | HTTP-сбор деталей вакансий без браузера (asyncio/httpx, конкурентно; `fetch.concurrency`, `fetch.jitter_max`): `--queue <triage_{resume}.json>`/`--details <id...>`, `--json`; вывод `details_r{N}_*.json`; капча → exit 2 |
+| `scripts/fetch_hh.py` | HTTP-сбор деталей вакансий без браузера (asyncio/httpx, конкурентно; `fetch.concurrency`, `fetch.delay_min`/`fetch.delay_max`, лимит `fetch.batch_limit`): `--queue <triage_{resume}.json>`/`--details <id...>`, `--cooldown <N>` (пауза между R1/R2), `--json`; вывод `details_r{N}_*.json`; капча → exit 2 |
 | `scripts/known_check.py` | Early exit поиска: сколько ID со страницы уже в `state.json` (порог `search.early_exit_known_threshold`); `--resume R1\|R2 --file/--ids --json`; exit 10 = стоп пагинации |
 | `scripts/cdp_actions.py` | Мутации hh.ru через CDP (порт 9222, `connect_over_cdp`): `apply` (guard → клик → запись), `boost`, `chats` (≤5), `status`; капча → exit 2 |
 | `scripts/triage_vacancies.py` | Детерминированный префильтр поиска: скоринг кандидатов, `fetch_queue` → `triage_{resume}.json`; `--resume R1\|R2\|both --json` |
-| `scripts/apply_triage.py` | Применение триажа/классификации к CSV: фаза pool (всегда) / research (`--classified PATH` — JSON-массив `{id, req_common, req_key, req_niche, relevance, important, top10}`) |
+| `scripts/apply_triage.py` | Применение триажа/классификации к CSV: фаза pool (всегда) / research (`--classified PATH` — JSON-массив `{id, req_common, req_key, req_niche, relevance, important, fit_score}`; `fit_score` 1–10, `top10` НЕ пишется) |
 | `scripts/pipeline.py` | Оркестрация шага 2: поиск → триаж → пул → очередь; `--resume R1\|R2\|both --json` |
 | `scripts/sync_negotiations.py` | Шаг 1: синхронизация статусов откликов из переговоров (`--files <negotiations_p*.json> --json`; forward-only; чаты — только отчёт) |
 | `scripts/record_apply.py` | Запись отклика в CSV: guard → `applications.csv` (статус=отправлен) → `vacancies.csv` (статус=отклик, `повтор_не_ранее`); `--vacancy-id --resume R1\|R2 --json` |
@@ -114,6 +122,11 @@
 | `scripts/guard_check.py` | Предотклик-проверки: исключённые компании, повторный отклик (кулдаун), лимиты; `--vacancy-id`/`--company`, `--json` (exit 0 = ok, 1 = блок) |
 | `scripts/validate_data.py` | Целостность `data/*.csv` (схемы, дубли ключей, даты, URL); `--files <...> --json` (exit 0 = ok, 1 = ошибки) |
 | `scripts/score_resume.py` | Скоринг резюме по эталонным требованиям вакансий; `--resume-text <path> [--before <path>] --json` (эталон `data/golden_vacancies.json`) |
+| `scripts/status.py` | Компактный JSON-снимок состояния БД (прогресс, `active_top10` по `fit_score`); `--json` — вместо ручного grep/wc по CSV |
+| `scripts/pick_top10.py` | Детерминированный отбор топ-10: сброс старых `топ10=да`, сортировка по убыванию `fit_score` + свежести, исключение `релевантность=низкая` и блэклиста; `--resume R1\|R2 --top N --json` |
+| `scripts/merge_classified.py` | Мерж/дедуп частичных классификаций LLM (`cls_{resume}_NN.json`): валидация `id, relevance, fit_score, req_common, req_key, req_niche`; `--pattern`/`--parts --out --json` |
+| `scripts/extract_skills.py` | Словарный предразбор навыков по `references/skills_taxonomy.json` (для `pre_matched` в `for_llm`); `load_taxonomy()`, `extract_from_text()` |
+| `references/skills_taxonomy.json` | Таксономия канонических навыков (синонимы + базовый слой) для предразбора `pre_matched` |
 | `data/state.json` | Реестр обработанных ID вакансий (инкрементальный обход). **Персональный** — шаблон: `data/state.example.json` |
 | `data/golden_vacancies.json` | Эталонные вакансии для `score_resume.py`. **Персональный** — шаблон: `data/golden_vacancies.example.json` |
 | `.opencode/opencode.json` | Конфиг оркестратора (разрешения) — локально, без секретов |
@@ -133,6 +146,9 @@
 - `python3 scripts/known_check.py --resume R1 --file .scratch/vac/r1_p3.json --json` — early exit поиска: known ID со страницы vs `state.json` (exit 10 = стоп пагинации).
 - `python3 scripts/cdp_actions.py status|apply|boost|chats` — мутации hh.ru через CDP (:9222): `apply --id <id> --resume R1 --letter <письмо> --hypothesis <h> --customization <c>` (guard → клик → запись), `boost [--resumes R1,R2]`, `chats --ids <id,id>`; капча → exit 2.
 - `python3 scripts/apply_triage.py --resume R1 --json` — фаза pool; `--classified PATH` — фаза research по классификации LLM.
+- `python3 scripts/status.py --json` — компактный снимок состояния БД (прогресс, `active_top10` по `fit_score`); вместо ручного grep/wc по CSV.
+- `python3 scripts/pick_top10.py --resume R1 --top 10 --json` — детерминированный отбор топ-10 по убыванию `fit_score` (+ свежесть).
+- `python3 scripts/merge_classified.py --pattern ".scratch/vac/cls_r1_*.json" --out .scratch/vac/classified_r1.json --json` — мерж/дедуп частичных классификаций LLM.
 - `python3 scripts/sync_negotiations.py --files .scratch/vac/negotiations_p*.json --json` — шаг 1: синхронизация статусов откликов (forward-only).
 - `python3 scripts/record_apply.py --vacancy-id <id> --resume R1 --json` — запись отклика (guard → applications → vacancies).
 - Тесты: `python3 scripts/test_storage.py`, `python3 scripts/test_hh_text.py`, `python3 scripts/test_fetch_hh.py`, `python3 scripts/test_triage.py`, `python3 scripts/test_sync_negotiations.py`, `python3 scripts/test_record_apply.py`, `python3 scripts/test_pipeline.py`.

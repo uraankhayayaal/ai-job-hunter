@@ -18,15 +18,23 @@ description: "Проверка откликов на hh.ru — новые при
 - Скрипты: `scripts/extract_negotiations.js`, `scripts/sync_negotiations.py`.
 
 ## Алгоритм
-1. Открыть `https://hh.ru/applicant/negotiations` («Отклики и приглашения»).
-2. Прочитать вкладки-фильтры и счётчики: **Приглашение / Собеседование / Ожидание / Отказ / Все**.
-   Счётчик непрочитанных может быть устаревшим — опираться на содержимое ленты, а не на бейдж.
-3. В ленте «Все» найти записи, изменившиеся с последнего прохода (`data/cycles.md`):
+
+> **Запрещено** вызывать `playwright_browser_snapshot` **без `target`** на странице
+> `https://hh.ru/applicant/negotiations` — полный снапшот ленты >30 КБ и вызывает компакцию.
+> Извлечение ленты — только `page.evaluate` с кодом из `scripts/extract_negotiations.js`.
+
+1. `playwright_browser_navigate` → `https://hh.ru/applicant/negotiations` («Отклики и приглашения»).
+2. **Сразу** `playwright_browser_evaluate` с кодом из `scripts/extract_negotiations.js`,
+   `filename: ".scratch/vac/negotiations_p1.json"` → JSON `{url, page, total, tabs, count, pages, items, chats}`.
+   Счётчик непрочитанных может быть устаревшим — опираться на содержимое ленты (`items`), а не на бейдж.
+3. **Пагинация:** если `pages` содержит номера больше текущего `page` — кликнуть кнопку пагинации
+   по `ref` и повторить `evaluate` → `negotiations_p2.json`, … (максимум 2 перехода — стоп-правило).
+4. В ленте найти записи, изменившиеся с последнего прохода (`data/cycles.md`):
    смена статуса (Не просмотрен → Просмотрен → Приглашение / Собеседование / Отказ), новые события.
-   У каждой записи: вакансия + ID (`/vacancy/{id}`), компания, дата.
-4. Открыть **«Чаты»** (шапка) — приглашения часто приходят туда, даже без смены статуса в ленте.
+   У каждой: вакансия + ID (`/vacancy/{id}`), компания, дата.
+5. Открыть **«Чаты»** (шапка) — приглашения часто приходят туда, даже без смены статуса в ленте.
+   Повторить `evaluate` (результат содержит `chats`, если виджет открыт).
    В чатах бывают кнопки quick-reply (screening-вопросы) — не отвечать без пользователя (правила — в скилле `hh-apply`).
-5. **Извлечение ленты (все страницы):** на каждой странице выполнить `scripts/extract_negotiations.js` (Playwright MCP, `page.evaluate`) → `.scratch/vac/negotiations_p{N}.json` (JSON `{url, page, total, tabs, items, chats}`).
 6. **Синхронизация статусов (детерминированно):** `python3 scripts/sync_negotiations.py --files .scratch/vac/negotiations_p*.json --json` — скрипт сам определяет резюме (R1/R2) по `вакансия_id` из `data/applications.csv` и обновляет `статус` в `data/vacancies.csv` (ключ `id`+`резюме`) + `статус`/`примечания` в `data/applications.csv` (forward-only по рангам из `storage.py`; `--dry-run` — предпросмотр без записи).
    - Статусы: `приглашение`, `собеседование`, `отказ`; старые исходы вне окна статистики (3 недели, `config.json`: `stats.window_weeks`) — только в `data/cycles.md`, в CSV не добавлять.
    - `unmatched` в JSON-выводе — вакансии из ленты без строки в `data/applications.csv` (отклик сделан не через hh или строка потеряна) — разобрать вручную.

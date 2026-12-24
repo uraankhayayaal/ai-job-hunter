@@ -42,9 +42,9 @@ permission:
 1. **Поиск по резюме (если делегировано):** открыть `https://hh.ru/search/vacancy?resume={hash}&hhtmFrom=resume` (и `&page=N` для пагинации), выполнить `scripts/extract_search.js` через `page.evaluate` → JSON `{page, resume, total, count, items}`; сохранить в `.scratch/vac/{r1|r2}_p{N}.json` (**строчный префикс** `r1_`/`r2_`). **После каждой страницы — early exit:** `python3 scripts/known_check.py --resume R1 --file .scratch/vac/r1_p{N}.json --json` — exit 10 (большинство ID уже в `state.json`) → стоп пагинации. Дальше пул/триаж делает оркестратор через `pipeline.py` — не дублируй.
 2. **Детали вакансий (фолбэк для `fetch_hh.py`):** открыть `https://hh.ru/vacancy/{id}` через `scripts/batch_extract.js` (run_code_unsafe, заполнить `IDS`, **≤5 ID на вызов** — MCP-таймаут ~30 с) → сырой текст секций (вилка, локация, условия, требования, обязанности).
 3. **Формат деталей:** записать в `.scratch/vac/details_{r1|r2}_{YYYYmmdd_HHMMSS}_{batch}.json` — JSON-массив объектов с теми же полями, что у `fetch_hh.py`: `{id, title, salary, company, loc, cond, remote, req, resp, offer, skills, viewers, captcha}` (имя файла по паттерну `details_r1_20261223_120000_1.json`, иначе `apply_triage.py` их не подхватит).
-4. **Классификация требований в 3 слоя** — `треб_общие` (базовые для роли/уровня), `треб_ключевые` (ядро именно этой вакансии), `треб_нишевые` (редкие/специфичные). JS извлекает только сырой текст секции; слои — твоя работа. Короткие фразы через `;`; пустой слой оставляем пустым (не пишем «—»).
-5. **Оценка релевантности** (высокая / средняя / низкая) по `data/PROFILE.md`.
-6. **Возврат оркестратору:** файлы деталей + JSON-массив классификации `{id, req_common, req_key, req_niche, relevance, important, top10}` — оркестратор прогоняет `apply_triage.py --classified`.
+4. **Классификация требований в 3 слоя** — `треб_общие` (базовые для роли/уровня), `треб_ключевые` (ядро именно этой вакансии), `треб_нишевые` (редкие/специфичные). JS извлекает только сырой текст секции; слои — твоя работа. Короткие фразы через `;`; пустой слой оставляем пустым (не пишем «—»). Работай **чанками по 25** (`.scratch/vac/chunk_{resume}_NN.json` / `for_llm_{resume}.json`): уточни `pre_matched` (словарный предразбор) и дополни из деталей.
+5. **Оценка релевантности** (высокая / средняя / низкая) по `data/PROFILE.md` + **`fit_score` 1–10** (соответствие кандидата вакансии: 10 = идеал, ≤4 = не релевантно).
+6. **Возврат оркестратору:** файлы деталей + **чистый JSON-массив** классификации `{id, req_common, req_key, req_niche, relevance, important, fit_score}` на чанк → `.scratch/vac/cls_{resume}_NN.json` (например `cls_r1_01.json`). Оркестратор мержит (`merge_classified.py`) и прогоняет `apply_triage.py --classified`.
 
 ## Запись в CSV
 - **Сам не пишешь в `data/*.csv`** — пул и research пишут `pipeline.py` и `apply_triage.py` (единый писатель). Ты — только `.scratch/`.
@@ -75,7 +75,7 @@ permission:
 - сколько страниц поиска обработано (если делегировано);
 - сколько вакансий открыто/исследовано;
 - файлы деталей: пути `details_r{N}_*.json`;
-- JSON-массив классификации `{id, req_common, req_key, req_niche, relevance, important, top10}`;
+- JSON-массив классификации `{id, req_common, req_key, req_niche, relevance, important, fit_score}` (файлы `cls_{resume}_NN.json`);
 - топ-кандидаты: `id | компания | вакансия | вилка | релевантность | почему`;
 - ошибки/ловушки (если были: капча, пустые страницы, сбой скрипта) — и что с ними сделано;
 - подтверждение, что все вкладки Playwright закрыты.

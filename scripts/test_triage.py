@@ -4,7 +4,7 @@
 Создаёт временные data-dir и search-dir с фикстурами, проверяет:
   - триаж: исключение компаний/обработанных, скоринг, очередь;
   - pool-фаза: создание строк, статусы, идемпотентность, пометка state.json;
-  - research-фаза: вилка/формат из деталей, статус, топ10, append research;
+  - research-фаза: вилка/формат из деталей, статус, fit_score, append research;
   - сохранение статуса при откате (конвейер откликов не деградирует).
 """
 import json
@@ -162,10 +162,10 @@ def test_research(data_dir, search_dir):
     classified = [
         {"id": "1001", "req_common": "Go 3+", "req_key": "LLM-агенты",
          "req_niche": "MCP", "relevance": "высокая", "important": "финтех",
-         "top10": True},
+         "fit_score": 9},
         {"id": "1005", "req_common": "Go", "req_key": "ML",
          "req_niche": "", "relevance": "низкая", "important": "",
-         "top10": False},
+         "fit_score": 2},
     ]
     details_by_id = at.load_details(search_dir, "R1")
     check(set(details_by_id) == {"1001", "1005"}, "load_details: 2 детали")
@@ -179,13 +179,13 @@ def test_research(data_dir, search_dir):
     check(r1.get("вилка") == "от 250 000 ₽ до 300 000 ₽", "1001 вилка из деталей")
     check(r1.get("формат") == "удалённо (Москва)", "1001 формат=удалённо (Москва)")
     check(r1.get("статус") == "рассматриваю", "1001 статус=рассматриваю (высокая)")
-    check(r1.get("топ10") == "да", "1001 топ10=да")
+    check(r1.get("fit_score") == "9", "1001 fit_score=9")
     check(r1.get("треб_ключевые") == "LLM-агенты", "1001 треб_ключевые")
     r5 = rows.get("1005", {})
     check(r5.get("вилка") == "не указана", "1005 вилка=не указана")
     check(r5.get("формат") == "гибрид (Санкт-Петербург)", "1005 формат=гибрид (СПб)")
     check(r5.get("статус") == "проанализирована", "1005 статус=проанализирована (низкая)")
-    check(not r5.get("топ10"), "1005 топ10 пуст")
+    check(r5.get("fit_score") == "2", "1005 fit_score=2")
 
     ev = storage.load_research(data_dir)
     check(len(ev) == 2, "research_events: 2")

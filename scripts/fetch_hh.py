@@ -9,12 +9,13 @@
     (state.json) и детали новых по HTTP.
 
 Конкурентность (asyncio + httpx):
-  - до `concurrency` параллельных запросов (config fetch.concurrency, по умолч. 5);
-  - джиттер перед каждым запросом uniform(0, jitter_max) (config fetch.jitter_max, 0.5);
+  - до `concurrency` параллельных запросов (config fetch.concurrency, по умолч. 2);
+  - задержка перед каждым запросом uniform(delay_min, delay_max)
+    (config fetch.delay_min/delay_max, по умолч. 1.2..2.2);
   - одна повторная попытка при сетевой ошибке / 429 / 5xx (backoff 5 c);
   - 404/410 → закрыта; капча → стоп всех запросов, сохранить скачанное, exit 2;
-  - legacy-режим: --delay-min/--delay-max > 0 → concurrency=1,
-    задержка = delay_min..delay_max (старое поведение).
+  - лимит деталей за прогон `batch_limit` (config fetch.batch_limit, по умолч. 50);
+  - --cooldown N — пауза N секунд перед стартом (между прогонами R1/R2).
 
 Поток:
   1. источник кандидатов:
@@ -31,6 +32,7 @@
 Запуск:
   python3 scripts/fetch_hh.py --resume R1 [--max N] [--json]
   python3 scripts/fetch_hh.py --queue .scratch/vac/triage_r1.json --json
+  python3 scripts/fetch_hh.py --queue .scratch/vac/triage_r2.json --cooldown 10 --json
   python3 scripts/fetch_hh.py --details 123 456 --resume R1   # явный список ID
   python3 scripts/fetch_hh.py --resume R1 --include-known     # пере-сбор
 
@@ -44,6 +46,7 @@ import os
 import random
 import re
 import sys
+import time
 
 import httpx
 
@@ -189,7 +192,7 @@ class FetchState:
 
 
 async def fetch_one(client, idx, vid, sem, stop_evt, lock, st, timeout,
-                    jitter_min, jitter_max, progress_json, total):
+                    delay_min, delay_max, progress_json, total):
     async with sem:
         if stop_evt.is_set():
             return
@@ -201,7 +204,7 @@ async def fetch_one(client, idx, vid, sem, stop_evt, lock, st, timeout,
             if stop_evt.is_set():
                 return
             try:
-                await asyncio.sleep(random.uniform(jitter_min, jitter_max))
+                await asyncio.sleep(random.uniform(delay_min, delay_max))
                 r = await client.get(url, headers=headers)
                 if r.status_code in (404, 410):
                     closed = True
@@ -240,7 +243,7 @@ async def fetch_one(client, idx, vid, sem, stop_evt, lock, st, timeout,
                 print("progress: %d/%d" % (st.completed, total), file=sys.stderr)
 
 
-async def run_fetch(todo, concurrency, timeout, jitter_min, jitter_max, st, progress_json):
+async def run_fetch(todo, concurrency, timeout, delay_min, delay_max, st, progress_json):
     sem = asyncio.Semaphore(concurrency)
     stop_evt = asyncio.Event()
     lock = asyncio.Lock()
@@ -248,7 +251,7 @@ async def run_fetch(todo, concurrency, timeout, jitter_min, jitter_max, st, prog
         tasks = [
             asyncio.ensure_future(fetch_one(
                 client, i, vid, sem, stop_evt, lock, st, timeout,
-                jitter_min, jitter_max, progress_json, len(todo)))
+                delay_min, delay_max, progress_json, len(todo)))
             for i, vid in enumerate(todo)
         ]
         await asyncio.gather(*tasks)
@@ -263,15 +266,15 @@ def main():
     ap.add_argument("--search-dir", default=SEARCH_DIR, help="Каталог поисковых r{N}_p*.json")
     ap.add_argument("--queue", default="", help="JSON-файл очереди ID (массив или triage_{resume}.json)")
     ap.add_argument("--details", nargs="*", default=[], help="Явный список ID (вместо мержа поиска)")
-    ap.add_argument("--max", type=int, default=0, help="Лимит деталей за прогон (config fetch.max_per_run)")
+    ap.add_argument("--max", type=int, default=0, help="Лимит деталей за прогон (config fetch.batch_limit)")
     ap.add_argument("--concurrency", type=int, default=0,
                     help="Параллельных запросов (config fetch.concurrency)")
-    ap.add_argument("--jitter-max", type=float, default=0,
-                    help="Макс. джиттер перед запросом, с (config fetch.jitter_max)")
     ap.add_argument("--delay-min", type=float, default=0,
-                    help="Мин. задержка, с (legacy: >0 -> последовательный режим)")
+                    help="Мин. задержка перед запросом, с (config fetch.delay_min)")
     ap.add_argument("--delay-max", type=float, default=0,
-                    help="Макс. задержка, с (legacy: >0 -> последовательный режим)")
+                    help="Макс. задержка перед запросом, с (config fetch.delay_max)")
+    ap.add_argument("--cooldown", type=float, default=0,
+                    help="Пауза перед стартом, с (между прогонами R1/R2)")
     ap.add_argument("--timeout", type=float, default=0, help="Таймаут HTTP, с")
     ap.add_argument("--batch", type=int, default=0, help="Размер батча вывода")
     ap.add_argument("--out-prefix", default="", help="Префикс файлов (по умолчанию details_r{N})")
@@ -281,22 +284,16 @@ def main():
     args = ap.parse_args()
 
     cfg = storage.load_config().get("fetch", {})
-    concurrency = args.concurrency or cfg.get("concurrency", 5)
-    jitter_max = args.jitter_max or cfg.get("jitter_max", 0.5)
-    if args.delay_min > 0 or args.delay_max > 0:
-        # legacy-режим: последовательно с задержками delay_min..delay_max
-        delay_min = args.delay_min or cfg.get("delay_min", 1.5)
-        delay_max = args.delay_max or cfg.get("delay_max", 2.5)
-        if delay_max < delay_min:
-            delay_max = delay_min
-        concurrency, jitter_min, jitter_max = 1, delay_min, delay_max
-    else:
-        jitter_min = 0.0
+    concurrency = args.concurrency or cfg.get("concurrency", 2)
     if concurrency < 1:
         concurrency = 1
+    delay_min = args.delay_min or cfg.get("delay_min", 1.2)
+    delay_max = args.delay_max or cfg.get("delay_max", 2.2)
+    if delay_max < delay_min:
+        delay_max = delay_min
     timeout = args.timeout or cfg.get("timeout", 25)
     batch = args.batch or cfg.get("batch", 10)
-    max_n = args.max or cfg.get("max_per_run", 100)
+    max_n = args.max or cfg.get("batch_limit", 50)
 
     excluded_count = 0
     if args.queue:
@@ -337,7 +334,9 @@ def main():
 
     st = FetchState(prefix, ts, out_dir, batch, resume, args.data_dir)
     todo = candidates[:max_n]
-    asyncio.run(run_fetch(todo, concurrency, timeout, jitter_min, jitter_max, st, args.json))
+    if args.cooldown > 0:
+        time.sleep(args.cooldown)
+    asyncio.run(run_fetch(todo, concurrency, timeout, delay_min, delay_max, st, args.json))
     if st.closed:
         storage.mark_processed(resume, st.closed, data_dir=args.data_dir)
 

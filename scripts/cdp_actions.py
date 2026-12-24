@@ -8,6 +8,7 @@ Playwright MCP подключается к тому же браузеру (--cdp
 
 Запуск:
   python3 scripts/cdp_actions.py status
+  python3 scripts/cdp_actions.py ensure
   python3 scripts/cdp_actions.py apply --id 123 --resume R1 [--letter TEXT]
       [--hypothesis H] [--customization C]
   python3 scripts/cdp_actions.py apply-batch --batch spec.json [--concurrency 3]
@@ -32,6 +33,7 @@ import random
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -467,6 +469,49 @@ def cdp_status():
             return json.loads(r.read().decode("utf-8", "replace"))
     except Exception:
         return None
+
+
+def poll_cdp(timeout=8.0, interval=0.5):
+    """Ожидание CDP-порта до timeout. Возвращает статус или None."""
+    deadline = time.monotonic() + timeout
+    while True:
+        st = cdp_status()
+        if st:
+            return st
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(interval)
+
+
+def ensure_browser():
+    """Гарантирует запуск CDP-браузера. Возвращает (result, code)."""
+    st = cdp_status()
+    if st:
+        return {"status": "ok", "restarted": False, "cdp": CDP_URL,
+                "browser": st}, 0
+    # Попытка 1: systemd user-юниты (старая схема)
+    try:
+        subprocess.run(["systemctl", "--user", "restart",
+                        "xvfb", "hh-browser", "x11vnc"],
+                       check=False, capture_output=True, timeout=30)
+    except Exception:
+        pass
+    st = poll_cdp(8.0)
+    if st:
+        return {"status": "ok", "restarted": True, "method": "systemctl",
+                "cdp": CDP_URL, "browser": st}, 0
+    # Попытка 2: docker compose (текущая схема)
+    try:
+        subprocess.run(["docker", "compose", "restart", "hh-browser"],
+                       check=False, capture_output=True, timeout=60, cwd=ROOT)
+    except Exception:
+        pass
+    st = poll_cdp(8.0)
+    if st:
+        return {"status": "ok", "restarted": True, "method": "docker",
+                "cdp": CDP_URL, "browser": st}, 0
+    return {"status": "error", "restarted": False, "cdp": CDP_URL,
+            "error": "CDP-порт не появился после systemctl и docker compose restart"}, 1
 
 
 def run_script(script, *extra):
@@ -914,6 +959,7 @@ def main():
     ap = argparse.ArgumentParser(description="Мутации hh.ru через CDP (порт 9222)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="Статус CDP-браузера")
+    sub.add_parser("ensure", help="Гарантирует запуск CDP-браузера (авто-рестарт)")
     ap_apply = sub.add_parser("apply", help="Отклик на вакансию")
     ap_apply.add_argument("--id", required=True, help="ID вакансии")
     ap_apply.add_argument("--resume", choices=["R1", "R2"], required=True)
@@ -937,6 +983,10 @@ def main():
         st = cdp_status()
         print(json.dumps({"cdp": CDP_URL, "browser": st}, ensure_ascii=False))
         sys.exit(0 if st else 1)
+    if args.cmd == "ensure":
+        res, code = ensure_browser()
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(code)
     if args.cmd == "apply":
         res, code = asyncio.run(do_apply(args))
         print(json.dumps(res, ensure_ascii=False))
