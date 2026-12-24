@@ -40,9 +40,8 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     контекст — этап 4 (контракт не меняется).
     """
     from backend.app.config import get_settings
-    from backend.app.hh_gateway import build_source_kwargs
+    from backend.app.hh_gateway import build_source
     from backend.app.llm_gateway import build_llm_client, record_cycle_usage
-    from core.sources import get_source
     from core.storage.sql import SqlStorage
     from core.workspace import Workspace
 
@@ -50,9 +49,8 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     ws = Workspace(user_id=user_id, db_url=settings.database_url)
     try:
         storage = SqlStorage(ws, engine=engine)
-        cfg = ws.config
-        # resumes (per-user hash) + cdp_url — из hh_gateway (шов для этапа 4)
-        source = get_source("hh", config=cfg, **build_source_kwargs(storage, settings))
+        # resumes (per-user hash) + cdp_url + config — из hh_gateway (шов для этапа 4)
+        source = build_source(storage, settings, config=ws.config)
         llm, reason = build_llm_client(storage, settings)
         if llm is None:
             logger.info(

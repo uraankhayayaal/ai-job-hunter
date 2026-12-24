@@ -57,6 +57,15 @@ class HHConnectRequest(BaseModel):
     )
 
 
+class ApplyRequest(BaseModel):
+    """Отклик на вакансию (POST /vacancies/{id}/apply)."""
+
+    resume: Literal["R1", "R2"] = Field(..., description="Слот резюме")
+    letter: str = Field("", description="Сопроводительное письмо")
+    hypothesis: str = Field("", description="Гипотеза (зачем отклик)")
+    customization: str = Field("", description="Что адаптировали")
+
+
 class StartJobRequest(BaseModel):
     """Запуск фонового джоба (POST /jobs). Сейчас только тип «cycle»."""
 

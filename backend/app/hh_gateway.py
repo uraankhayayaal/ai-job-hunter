@@ -60,6 +60,35 @@ def build_source_kwargs(storage: SqlStorage, settings: Settings) -> dict[str, An
     }
 
 
+# ------------------------------------------------------------- построение источника
+def load_process_config() -> dict:
+    """Общий config.json (кулдауны/лимиты) — тот же источник, что Workspace.config.
+
+    Конфиг процесса общий (не per-user): кулдаун повторного отклика, лимиты.
+    Читается из корня репозитория (Workspace без db_url, CSV-режим).
+    """
+    from core.workspace import Workspace
+
+    ws = Workspace(user_id=0)
+    try:
+        return ws.config
+    finally:
+        ws.close()
+
+
+def build_source(storage: SqlStorage, settings: Settings, config: dict | None = None) -> Any:
+    """HHSource для пользователя (resumes + cdp_url + config). Шов для этапа 4.
+
+    Единая точка построения источника (runner и apply-эндпоинт). Этап 4:
+    per-user контекст/сессия (контракт не меняется).
+    """
+    from core.sources import get_source
+
+    if config is None:
+        config = load_process_config()
+    return get_source("hh", config=config, **build_source_kwargs(storage, settings))
+
+
 # ------------------------------------------------------------- статус CDP
 def cdp_status(
     settings: Settings,

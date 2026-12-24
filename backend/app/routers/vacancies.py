@@ -7,10 +7,13 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
+from backend.app.apply_service import perform_apply
+from backend.app.config import Settings, get_settings
 from backend.app.deps import get_user_storage
 from backend.app.errors import ApiError
-from backend.app.schemas.data import VacancyUpdate
-from backend.app.serializers import paginate, vacancy_to_api
+from backend.app.hh_gateway import build_source, load_process_config
+from backend.app.schemas.data import ApplyRequest, VacancyUpdate
+from backend.app.serializers import application_to_api, paginate, vacancy_to_api
 from core.models import DEFAULT_SOURCE
 from core.status import (
     TERMINAL_VACANCY_STATUSES,
@@ -105,3 +108,48 @@ def update_vacancy(
     storage.upsert_vacancy(update_row)
     updated = storage.find_vacancy(vacancy_id, resume, source)
     return vacancy_to_api(updated) if updated else {}
+
+
+@router.post("/{vacancy_id}/apply")
+def apply_to_vacancy(
+    vacancy_id: str,
+    body: ApplyRequest,
+    storage: SqlStorage = Depends(get_user_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Явный отклик (guard_check до отклика). CDP — через общий браузер."""
+    cfg = load_process_config()
+    source = build_source(storage, settings, config=cfg)
+    result = perform_apply(
+        storage,
+        source,
+        cfg,
+        vacancy_id,
+        body.resume,
+        letter=body.letter,
+        hypothesis=body.hypothesis,
+        customization=body.customization,
+    )
+    st = result["status"]
+    if st == "not_found":
+        raise ApiError("not_found", result.get("error", "вакансия не найдена"), 404)
+    if st == "blocked":
+        guard = result.get("guard") or {}
+        blocked_by = guard.get("summary", {}).get("blocked_by", [])
+        msg = (
+            f"отклик заблокирован: {', '.join(blocked_by)}"
+            if blocked_by
+            else "отклик заблокирован гвардом"
+        )
+        raise ApiError("guard_blocked", msg, 409, details=guard)
+    if st == "needs_captcha":
+        raise ApiError("needs_captcha", "капча на hh.ru — решите через VNC и повторите", 424)
+    if st == "unsupported":
+        raise ApiError("source_unsupported", result.get("error", "отклик не поддерживается"), 409)
+    if st == "error":
+        raise ApiError("apply_failed", result.get("error", "отклик не выполнен"), 502)
+    return {
+        "status": "applied",
+        "application": application_to_api(result["application"]) if result.get("application") else None,
+        "vacancy": vacancy_to_api(result["vacancy"]) if result.get("vacancy") else None,
+    }
