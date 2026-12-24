@@ -16,7 +16,7 @@ os.environ.setdefault("POSTGRES_PASSWORD", "jobhunter")
 os.environ.setdefault("POSTGRES_DB", "jobhunter_test")
 os.environ.setdefault("REDIS_HOST", "localhost")
 os.environ.setdefault("REDIS_PORT", "6379")
-os.environ.setdefault("JWT_SECRET", "ci-test-secret-not-for-prod")
+os.environ.setdefault("JWT_SECRET", "ci-test-secret-not-for-prod-0000")
 os.environ.setdefault("FERNET_KEY", "ZsJwz1Kcdm4Os_yXGWc-kEqJO2vwH4-sqJOG1v6WuNM=")
 
 

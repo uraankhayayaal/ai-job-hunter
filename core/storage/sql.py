@@ -41,16 +41,22 @@ if TYPE_CHECKING:
 
 
 class SqlStorage(Storage):
-    def __init__(self, ws: Workspace):
+    def __init__(self, ws: Workspace, engine: Engine | None = None):
         self.ws = ws
         self.user_id = int(ws.user_id)
-        url = ws.db_url
-        if not url:
-            raise ValueError("SqlStorage требует Workspace с db_url")
-        self.engine: Engine = create_engine(url, future=True)
+        if engine is not None:
+            self.engine = engine
+            self._owns_engine = False
+        else:
+            url = ws.db_url
+            if not url:
+                raise ValueError("SqlStorage требует Workspace с db_url")
+            self.engine = create_engine(url, future=True)
+            self._owns_engine = True
 
     def close(self) -> None:
-        self.engine.dispose()
+        if self._owns_engine:
+            self.engine.dispose()
 
     # ------------------------------------------------------------- вакансии
     def load_vacancies(self, resume: str | None = None) -> list[dict]:

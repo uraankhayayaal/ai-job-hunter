@@ -44,6 +44,20 @@ def session_scope() -> Iterator[Session]:
         session.close()
 
 
+def get_session() -> Iterator[Session]:
+    """FastAPI-зависимость: сессия на запрос (commit/rollback/close)."""
+    factory = get_session_factory()
+    session = factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
 def check_database() -> bool:
     """Подключение к Postgres: SELECT 1."""
     try:
