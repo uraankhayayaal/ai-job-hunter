@@ -40,6 +40,23 @@ class ResumeUpdate(BaseModel):
     title: str | None = None
 
 
+class HHResumeRef(BaseModel):
+    """Ссылка на резюме hh.ru для подключения (hash обязателен)."""
+
+    hash: str = Field(min_length=1, description="Hash резюме hh.ru")
+    title: str | None = None
+    role: str | None = None
+
+
+class HHConnectRequest(BaseModel):
+    """Подключение hh.ru (POST /hh/connection): hash резюме на слот."""
+
+    resumes: dict[str, HHResumeRef] = Field(
+        default_factory=dict,
+        description="Слот (R1/R2) -> {hash, title?, role?}; hash обязателен",
+    )
+
+
 class StartJobRequest(BaseModel):
     """Запуск фонового джоба (POST /jobs). Сейчас только тип «cycle»."""
 

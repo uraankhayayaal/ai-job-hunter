@@ -34,8 +34,13 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     LLM берётся из настроек пользователя (user_llm, Fernet); без ключа или при
     превышении дневного лимита токенов — детерминированный режим (llm=None).
     После цикла токены записываются в llm_usage.
+
+    Подключение hh.ru (промежуточный вариант): resumes (hash на слот) и cdp_url
+    берутся из hh_gateway (общий CDP-браузер, единый контекст); per-user
+    контекст — этап 4 (контракт не меняется).
     """
     from backend.app.config import get_settings
+    from backend.app.hh_gateway import build_source_kwargs
     from backend.app.llm_gateway import build_llm_client, record_cycle_usage
     from core.sources import get_source
     from core.storage.sql import SqlStorage
@@ -46,7 +51,8 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     try:
         storage = SqlStorage(ws, engine=engine)
         cfg = ws.config
-        source = get_source("hh", config=cfg)
+        # resumes (per-user hash) + cdp_url — из hh_gateway (шов для этапа 4)
+        source = get_source("hh", config=cfg, **build_source_kwargs(storage, settings))
         llm, reason = build_llm_client(storage, settings)
         if llm is None:
             logger.info(
