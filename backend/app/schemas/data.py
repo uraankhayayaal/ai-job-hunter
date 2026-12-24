@@ -1,5 +1,7 @@
-"""Схемы REST API (Task 2): обновления вакансий/откликов, профиль, резюме."""
+"""Схемы REST API (Task 2/3): обновления вакансий/откликов, профиль, резюме, джобы."""
 from __future__ import annotations
+
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -36,3 +38,13 @@ class ResumeUpdate(BaseModel):
     resume_hash: str | None = None
     keywords: dict | None = None
     title: str | None = None
+
+
+class StartJobRequest(BaseModel):
+    """Запуск фонового джоба (POST /jobs). Сейчас только тип «cycle»."""
+
+    type: Literal["cycle"] = "cycle"
+    resumes: list[str] | None = Field(
+        None, description="Слоты резюме (R1/R2); None -> все активные"
+    )
+    top: int | None = Field(None, ge=1, le=50, description="Размер топ-N на резюме")

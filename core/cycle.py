@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from core.apply_triage import pool_phase, research_phase
@@ -22,9 +23,12 @@ from core.dates import today_str
 from core.llm.tasks import LLM, classify_vacancies
 from core.pick_top10 import pick
 from core.roles import list_slots
-from core.sources.base import JobSource, SourceError
+from core.sources.base import CaptchaError, JobSource, SourceError
+from core.storage.base import Storage
 from core.triage_vacancies import triage_resume
 from core.workspace import Workspace
+
+OnStep = Callable[[str, str | None, dict], None]
 
 DEFAULT_TOP = 10
 DEFAULT_BATCH = 10
@@ -81,20 +85,35 @@ def _cycle_resume(
     state: dict,
     excluded: list[dict],
     resumes_data: dict,
+    storage: Storage | None = None,
+    on_step: OnStep | None = None,
 ) -> dict:
     """Один проход по резюме-слоту: search→triage→fetch→pool→classify→research→top10."""
     cfg = ws.config
-    storage = ws.storage
+    store = storage or ws.storage
 
+    def emit(step: str, payload: dict | None = None) -> None:
+        if on_step is not None:
+            on_step(step, resume, payload or {})
+
+    emit("search")
     items = source.search(resume)
     triage = triage_resume(items, resume, cfg, state, excluded, resumes_data)
     fetch_queue = triage["fetch_queue"]
+    emit("triage", {
+        "excluded": len(triage["excluded"]),
+        "candidates": len(triage["candidates"]),
+        "fetch_queue": len(fetch_queue),
+    })
 
+    emit("fetch")
     details = source.fetch_details(fetch_queue) if fetch_queue else []
     details_by_id = {str(d.get("id", "")).strip(): d for d in details}
 
-    created, updated, excl_marked = pool_phase(triage, resume, storage)
+    emit("pool")
+    created, updated, excl_marked = pool_phase(triage, resume, store)
 
+    emit("classify")
     if llm is not None and llm.enabled:
         ctx = _resume_context(source, resume)
         classified, skipped = classify_vacancies(details, llm, ctx, resume, batch_size)
@@ -105,9 +124,11 @@ def _cycle_resume(
         str(it.get("id", "")).strip(): it
         for it in triage.get("excluded", []) + triage.get("candidates", [])
     }
-    research_n = research_phase(classified, details_by_id, triage_by_id, resume, storage)
+    emit("research")
+    research_n = research_phase(classified, details_by_id, triage_by_id, resume, store)
 
-    top10 = pick(resume, top, storage)
+    emit("top10")
+    top10 = pick(resume, top, store)
 
     return {
         "search_total": len(items),
@@ -131,14 +152,21 @@ def run_cycle(
     llm: LLM | None = None,
     resumes: tuple[str, ...] | None = None,
     top: int | None = None,
+    storage: Storage | None = None,
+    on_step: OnStep | None = None,
 ) -> dict:
     """Полный headless-цикл по списку резюме-слотов (None -> все активные слоты).
-    Возвращает JSON-отчёт."""
+    Возвращает JSON-отчёт.
+
+    storage — общий SqlStorage (например, на shared-движке раннера); по
+    умолчанию ws.storage. on_step(step, resume_slot, payload) — колбэк прогресса
+    (SSE-события job_events); CaptchaError пробрасывается вверх (глобальный стоп).
+    """
     cfg = ws.config
-    storage = ws.storage
-    state = storage.load_state()
-    excluded = storage.load_excluded_companies()
-    resumes_data = storage.load_resumes()
+    store = storage or ws.storage
+    state = store.load_state()
+    excluded = store.load_excluded_companies()
+    resumes_data = store.load_resumes()
 
     if resumes is None:
         resumes = tuple(list_slots(resumes_data, cfg))
@@ -155,10 +183,17 @@ def run_cycle(
     for resume in resumes:
         try:
             report["resumes"][resume] = _cycle_resume(
-                ws, source, llm, resume, top, batch_size, state, excluded, resumes_data
+                ws, source, llm, resume, top, batch_size, state, excluded, resumes_data,
+                storage=store, on_step=on_step,
             )
+        except CaptchaError:
+            raise
         except SourceError as exc:
             report["resumes"][resume] = {"error": str(exc)}
+            if on_step is not None:
+                on_step("error", resume, {"error": str(exc)})
+    if on_step is not None:
+        on_step("done", None, report)
     return report
 
 

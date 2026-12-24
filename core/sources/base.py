@@ -32,6 +32,12 @@ class SourceNotSupported(SourceError):
     """Возможность не поддерживается источником -> ручной режим."""
 
 
+class CaptchaError(SourceError):
+    """Капча на источнике: нужен ручной ввод (VNC/noVNC), затем retry.
+
+    Глобальный блок сессии — цикл останавливается (job -> needs_captcha)."""
+
+
 class JobSource(ABC):
     """Протокол источника вакансий."""
 

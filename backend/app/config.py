@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # --- браузер (CDP)
     browser_cdp_url: str = "http://127.0.0.1:9222"
 
+    # --- LLM (классификация вакансий в цикле; пусто -> детерминированный режим)
+    llm_provider: str = "openai"
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":
         if self.env == "prod":

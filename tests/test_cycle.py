@@ -10,7 +10,7 @@ import json
 import pytest
 
 from core.cycle import _deterministic_classified, run_cycle
-from core.sources.base import JobSource, SourceError
+from core.sources.base import CaptchaError, JobSource, SourceError
 from core.workspace import Workspace
 
 VAC_HEADER = (
@@ -217,6 +217,44 @@ def test_report_serializable(cycle_ws):
     report = run_cycle(cycle_ws, src)
     s = json.dumps(report, ensure_ascii=False)
     assert "R1" in s and "top10" in s
+
+
+# --- on_step (прогресс/SSE) ----------------------------------------------------
+
+def test_run_cycle_on_step(cycle_ws):
+    src = MockSource(ITEMS, DETAILS)
+    steps: list[tuple[str, str | None, dict]] = []
+    report = run_cycle(cycle_ws, src, resumes=("R1",),
+                       on_step=lambda s, r, p: steps.append((s, r, p)))
+    r1_steps = [s for s, r, _ in steps if r == "R1"]
+    assert r1_steps == ["search", "triage", "fetch", "pool", "classify",
+                        "research", "top10"]
+    assert steps[-1][0] == "done"
+    assert steps[-1][1] is None
+    assert steps[-1][2] is report
+    assert report["resumes"]["R1"]["top10"]["picked"] == 3
+
+
+def test_run_cycle_on_step_error(cycle_ws):
+    src = MockSource(ITEMS, DETAILS, search_error=SourceError("boom"))
+    steps: list[tuple[str, str | None, dict]] = []
+    report = run_cycle(cycle_ws, src, resumes=("R1",),
+                       on_step=lambda s, r, p: steps.append((s, r, p)))
+    err = [s for s in steps if s[0] == "error"]
+    assert len(err) == 1
+    assert err[0][1] == "R1"
+    assert "boom" in err[0][2]["error"]
+    assert steps[-1][0] == "done"
+    assert "error" in report["resumes"]["R1"]
+
+
+def test_run_cycle_captcha_propagates(cycle_ws):
+    class CaptchaSource(MockSource):
+        def search(self, resume_slot, page=0, per_page=50, **kw):
+            raise CaptchaError("капча")
+
+    with pytest.raises(CaptchaError):
+        run_cycle(cycle_ws, CaptchaSource(ITEMS, DETAILS), resumes=("R1",))
 
 
 # --- _deterministic_classified ------------------------------------------------

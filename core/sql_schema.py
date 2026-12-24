@@ -160,6 +160,35 @@ cycles = Table(
 )
 Index("ix_cycles_user", cycles.c.user_id, cycles.c.started_at)
 
+jobs = Table(
+    "jobs", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("type", String(32), nullable=False, server_default="cycle"),
+    Column("status", String(32), nullable=False, server_default="pending"),
+    Column("attempt", Integer(), nullable=False, server_default="1"),
+    Column("max_attempts", Integer(), nullable=False, server_default="3"),
+    Column("current_step", String(32)),
+    Column("params", JSON()),
+    Column("result", JSON()),
+    Column("error", Text()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+)
+Index("ix_jobs_user_status", jobs.c.user_id, jobs.c.status)
+Index("ix_jobs_user_created", jobs.c.user_id, jobs.c.created_at)
+
+job_events = Table(
+    "job_events", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("job_id", Integer(), nullable=False),
+    Column("event_type", String(32), nullable=False),
+    Column("data", JSON()),
+    Column("created_at", DateTime(timezone=True), server_default=func.now()),
+)
+Index("ix_job_events_job", job_events.c.job_id, job_events.c.id)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -171,4 +200,6 @@ __all__ = [
     "resumes",
     "resumes_history",
     "cycles",
+    "jobs",
+    "job_events",
 ]

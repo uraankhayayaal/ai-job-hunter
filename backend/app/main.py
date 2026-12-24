@@ -4,8 +4,11 @@ JSON-логи настраиваются при импорте модуля (с�
 импортирует приложение в каждом процессе (обычном и reload-сабпроцессе) уже
 после собственного configure_logging, поэтому наша конфигурация применяется
 везде и перекрывает дефолт uvicorn.
-Этап 1 — скелет. Этап 3 — auth + REST API + job runner.
+Этап 1 — скелет. Этап 3 — auth + REST API + job runner (in-process).
 """
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -17,18 +20,34 @@ from backend.app.routers import (
     auth,
     cycles,
     dashboard,
+    jobs,
     profile,
     research,
     resumes,
     vacancies,
 )
+from backend.app.runner import JobRunner
 
 configure_logging(get_settings().log_level)
 
 
-def create_app() -> FastAPI:
+def create_app(runner: JobRunner | None = None) -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="ai-job-hunter API", version="0.1.0")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if runner is not None:
+            app.state.runner = runner
+        else:
+            from backend.app.db import get_engine
+
+            app.state.runner = JobRunner(get_engine())
+        try:
+            yield
+        finally:
+            app.state.runner.shutdown(wait=True)
+
+    app = FastAPI(title="ai-job-hunter API", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -45,6 +64,7 @@ def create_app() -> FastAPI:
     app.include_router(resumes.router)
     app.include_router(cycles.router)
     app.include_router(dashboard.router)
+    app.include_router(jobs.router)
 
     @app.get("/healthz")
     def healthz() -> dict:

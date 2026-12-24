@@ -1,0 +1,148 @@
+"""In-process job runner (ThreadPoolExecutor) для фоновых циклов.
+
+Один воркер (max_workers=1): джобы сериализуются, конфликты данных исключены.
+Состояние — в Postgres (jobs/job_events), SSE читает job_events. Цикл
+выполняется в отдельном потоке через injectable cycle_fn (testability).
+
+Масштабирование (Celery/Redis pub/sub) — этап 9; сейчас достаточно одного
+процесса API (см. docs/architecture.md).
+"""
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+
+from core.cycle import OnStep, run_cycle
+from core.jobs import JobError, JobStore
+from core.sources.base import CaptchaError, SourceError
+from core.sql_schema import jobs
+
+logger = logging.getLogger(__name__)
+
+CycleFn = Callable[[int, dict, Engine, OnStep], Any]
+
+
+def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep) -> dict:
+    """Реальный цикл: Workspace + SqlStorage (shared engine) + HHSource + LLM."""
+    from backend.app.config import get_settings
+    from core.llm.client import LLMClient
+    from core.sources import get_source
+    from core.storage.sql import SqlStorage
+    from core.workspace import Workspace
+
+    settings = get_settings()
+    ws = Workspace(user_id=user_id, db_url=settings.database_url)
+    try:
+        storage = SqlStorage(ws, engine=engine)
+        cfg = ws.config
+        source = get_source("hh", config=cfg)
+        llm = None
+        if settings.llm_api_key:
+            llm = LLMClient(
+                provider=settings.llm_provider,
+                base_url=settings.llm_base_url or None,
+                api_key=settings.llm_api_key,
+                model=settings.llm_model or None,
+            )
+        resumes = params.get("resumes")
+        top = params.get("top")
+        return run_cycle(
+            ws,
+            source,
+            llm,
+            resumes=tuple(resumes) if resumes else None,
+            top=top,
+            storage=storage,
+            on_step=on_step,
+        )
+    finally:
+        ws.close()
+
+
+class JobRunner:
+    """Запуск джобов в пуле потоков; состояние — в JobStore (Postgres)."""
+
+    def __init__(
+        self,
+        engine: Engine,
+        *,
+        max_workers: int = 1,
+        cycle_fn: CycleFn | None = None,
+    ):
+        self.engine = engine
+        self._cycle_fn = cycle_fn or default_cycle_fn
+        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="job")
+        self._lock = threading.Lock()
+        self._inflight: set[int] = set()
+
+    # ------------------------------------------------------------- управление
+    def submit(self, job_id: int) -> None:
+        """Поставить джоб в очередь (игнорировать, если уже в работе)."""
+        with self._lock:
+            if job_id in self._inflight:
+                return
+            self._inflight.add(job_id)
+        self._executor.submit(self._run, job_id)
+
+    def shutdown(self, wait: bool = True) -> None:
+        self._executor.shutdown(wait=wait)
+
+    # ------------------------------------------------------------- выполнение
+    def _run(self, job_id: int) -> None:
+        store: JobStore | None = None
+        try:
+            with self.engine.connect() as conn:
+                row = conn.execute(
+                    select(jobs).where(jobs.c.id == job_id)
+                ).mappings().first()
+            if row is None:
+                logger.warning("джоб %s не найден, пропуск", job_id)
+                return
+            user_id = int(row["user_id"])
+            params = row["params"] or {}
+            store = JobStore(self.engine, user_id)
+            store.transition(job_id, "running")
+            store.emit_event(job_id, "started")
+
+            def on_step(step: str, resume: str | None, payload: dict) -> None:
+                store.emit_event(job_id, step, {"resume": resume, **payload})
+                if resume is not None:
+                    store.set_current_step(job_id, f"{resume}:{step}")
+
+            report = self._cycle_fn(user_id, params, self.engine, on_step)
+            store.finish(job_id, "done", result=report)
+        except CaptchaError as exc:
+            logger.warning("джоб %s: капча: %s", job_id, exc)
+            if store is not None:
+                store.finish(job_id, "needs_captcha", error=str(exc))
+        except SourceError as exc:
+            logger.error("джоб %s: ошибка источника: %s", job_id, exc)
+            if store is not None:
+                self._fail(store, job_id, str(exc))
+        except JobError as exc:
+            # конфликт перехода (джоб удалён/уже переведён) — не критично
+            logger.warning("джоб %s: конфликт состояния: %s", job_id, exc)
+        except Exception as exc:  # noqa: BLE001 — не убиваем поток
+            logger.exception("джоб %s: неожиданная ошибка", job_id)
+            if store is not None:
+                self._fail(store, job_id, f"непредвиденная ошибка: {exc}")
+        finally:
+            with self._lock:
+                self._inflight.discard(job_id)
+
+    def _fail(self, store: JobStore, job_id: int, error: str) -> None:
+        job = store.get_job(job_id)
+        attempt = int(job["attempt"]) if job else 1
+        max_attempts = int(job["max_attempts"]) if job else 3
+        store.finish(
+            job_id,
+            "failed",
+            error=error,
+            event_data={"attempt": attempt, "final": attempt >= max_attempts},
+        )

@@ -25,8 +25,8 @@
 ```
 core/        — доменное ядро: модели, storage, pipeline, LLM-клиент, sources.
                НЕ зависит от fastapi/uvicorn (проверяется import-linter).
-backend/     — HTTP-слой: FastAPI app, API routes, auth, workers (Celery),
-               alembic-миграции. Зависит от core.
+backend/     — HTTP-слой: FastAPI app, API routes, auth, job runner
+               (in-process; Celery — этап 9), alembic-миграции. Зависит от core.
 frontend/    — Next.js 15 (App Router, TypeScript): лэндинг + ЛК.
 infra/       — Docker (browser), lint, скрипты (gen_secrets).
 scripts/     — legacy-пайплайн (персональный режим). Этап 2: логика
@@ -106,7 +106,35 @@ plug-in без изменения ядра.
 3. Проверить: `curl http://localhost:9222/json/version`, VNC :5901.
 4. Личный пайплайн (`scripts/`) продолжает работать без изменений (CDP :9222).
 
-## 9. Что НЕ делаем (осознанно)
+## 9. Job runner (фоновые циклы)
+
+**Решение:** цикл выполняется in-process внутри процесса api (`JobRunner`,
+`backend/app/runner.py`) — `ThreadPoolExecutor` с одним воркером. Состояние
+машины и прогресс живут в Postgres (`jobs`, `job_events`), а не в памяти
+процесса.
+
+Обоснование:
+- «Пока один воркер» — один сервер, один процесс api; отдельный Celery-worker
+  — избыточное сложение на этом этапе.
+- Тестируемость: `JobRunner(engine, cycle_fn=mock)` инжектится в `create_app` —
+  тесты не поднимают брокер.
+- SSE-прогресс читается из Postgres (`job_events`), а не из памяти процесса:
+  reconnect по `Last-Event-ID` работает, состояние раннера восстановимо.
+- Без новых зависимостей (Celery/Redis-брокер) в базовом образе.
+
+Инварианты:
+- Один активный цикл на пользователя (`pending`/`running`) — повторный
+  `POST /jobs` → 409.
+- `CaptchaError` → статус `needs_captcha` (глобальный стоп, ручное решение
+  через VNC); прочие `SourceError`/исключения → `failed` с retry
+  (`attempt < max_attempts`).
+- Apply внутри цикла не делается — отклики отдельный явный API (этап 3, Task 4).
+
+Точка роста (этап 9): вынос раннера в Celery-worker + очередь/pub-sub Redis
+для горизонтального масштабирования; схема `jobs`/`job_events` и SSE-контракт
+не меняются.
+
+## 10. Что НЕ делаем (осознанно)
 
 - Не делаем k8s, не делаем микросервисы (монолит api + worker-процессы).
 - Не делаем отдельный BFF — Next.js ходит в API напрямую (CORS).

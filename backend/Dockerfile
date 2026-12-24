@@ -23,6 +23,7 @@ ENV PATH="/opt/venv/bin:$PATH"
 COPY pyproject.toml README.md ./
 COPY core/ core/
 COPY backend/ backend/
+COPY config.json ./
 COPY backend/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && chown -R appuser:appuser /app
 

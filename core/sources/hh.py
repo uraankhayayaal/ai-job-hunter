@@ -24,7 +24,13 @@ from typing import Any
 
 import httpx
 
-from core.sources.base import DEFAULT_SOURCE, JobSource, SourceError, SourceNotSupported
+from core.sources.base import (
+    DEFAULT_SOURCE,
+    CaptchaError,
+    JobSource,
+    SourceError,
+    SourceNotSupported,
+)
 from core.sources.hh_text import CAPTCHA_MARK, html_to_lines, parse_details
 
 UA_LIST = [
@@ -808,12 +814,12 @@ class HHSource(JobSource):
                     raise SourceError(f"hh.ru: {resp.status_code}: {url}")
                 lines = html_to_lines(resp.text)
                 if CAPTCHA_MARK in resp.text.lower():
-                    raise SourceError(f"hh.ru: капча на {url}")
+                    raise CaptchaError(f"hh.ru: капча на {url}")
                 if len(lines) < 20:
                     return {}, "failed"
                 d = parse_details(lines, vid)
                 if d.get("captcha"):
-                    raise SourceError(f"hh.ru: капча на {url}")
+                    raise CaptchaError(f"hh.ru: капча на {url}")
                 d["source"] = DEFAULT_SOURCE
                 d["url"] = url
                 return d, "ok"
