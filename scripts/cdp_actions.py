@@ -10,6 +10,7 @@ Playwright MCP подключается к тому же браузеру (--cdp
   python3 scripts/cdp_actions.py status
   python3 scripts/cdp_actions.py apply --id 123 --resume R1 [--letter TEXT]
       [--hypothesis H] [--customization C]
+  python3 scripts/cdp_actions.py apply-batch --batch spec.json [--concurrency 3]
   python3 scripts/cdp_actions.py boost [--resumes R1,R2]
   python3 scripts/cdp_actions.py chats --ids 111,222
 Коды выхода: 0 = ок; 1 = ошибка/блок; 2 = капча.
@@ -18,7 +19,10 @@ Playwright MCP подключается к тому же браузеру (--cdp
   - apply: guard_check.py ДО (exit 1 = блок), record_apply.py ПОСЛЕ ok=true;
   - boost: платные диалоги (₽/заказать/купить/оплат/тариф) НЕ подтверждаются;
   - captcha -> немедленный стоп (exit 2), ручное решение через Remmina (VNC :99);
-  - паузы 3-7 c между действиями; screening-вопросы НЕ заполняются.
+  - apply: event-based waits (wait_for_function/wait_for_url) + короткие буферы;
+    boost/chats: паузы 3-7 c между страницами (анти-бот);
+  - screening-вопросы: заполняются только income-типа (доход/зарплата),
+    остальные — репортируются (ручной ввод).
 """
 import argparse
 import asyncio
@@ -43,6 +47,9 @@ RESUME_HASHES = {
     "R2": "97f043c5ff0df6cb0a0039ed1f37467a694e70",
 }
 DELAY_RANGE = (3.0, 7.0)
+INCOME_ANSWER = "550 000 ₽+"
+# Предпочтительные ответы в post-submit диалогах (формат работы / локация).
+POSTSUBMIT_PREFERRED = ["Удалённо", "Удаленно", "Гибрид", "Москва"]
 
 # ---------------------------------------------------------------------------
 # JS-сниппеты (самодостаточные функции; сериализуются Playwright как есть)
@@ -50,13 +57,14 @@ DELAY_RANGE = (3.0, 7.0)
 
 JS_GET_BUTTONS = r"""() => {
   const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-  return [...document.querySelectorAll('button')].map(b => norm(b.textContent)).filter(Boolean).slice(0, 30);
+  return [...document.querySelectorAll('button, a[role="button"], [role="button"]')].map(b => norm(b.textContent)).filter(Boolean).slice(0, 30);
 }"""
 
 JS_CLICK_APPLY = r"""() => {
   const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const b = [...document.querySelectorAll('button')].find(x => vis(x) && /откликнуться/i.test(norm(x.textContent)));
+  const b = [...document.querySelectorAll('button, a[role="button"], [role="button"]')]
+    .find(x => vis(x) && !x.disabled && /откликнуться/i.test(norm(x.textContent)));
   if (b) { b.click(); return true; }
   return false;
 }"""
@@ -102,6 +110,67 @@ JS_MODAL_STATE = r"""(RESUME_TITLE) => {
   };
 }"""
 
+JS_APPLY_DIALOG_STATE = r"""(TITLE) => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const T = document.body.innerText || '';
+  const captcha = /подтвердите, что вы не робот|капча/i.test(T);
+  const wanted = norm(TITLE).toLowerCase();
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const dlg = dialogs.length ? dialogs[dialogs.length - 1] : null;
+  const scope = dlg || document;
+  const btns = [...scope.querySelectorAll('button, a[role="button"], [role="button"]')].filter(vis);
+  const resumeBtn = btns.find(b => /₽/.test(norm(b.textContent)));
+  const resumeText = resumeBtn ? norm(resumeBtn.textContent).slice(0, 100) : '';
+  const resumeMatches = wanted ? resumeText.toLowerCase().includes(wanted) : true;
+  const tas = [...scope.querySelectorAll('textarea')].filter(vis);
+  const addLetter = btns.find(b => !b.disabled && /сопроводительное/i.test(norm(b.textContent)));
+  const submit = [...btns].reverse().find(b => /откликнуться/i.test(norm(b.textContent)));
+  return {
+    captcha,
+    dialogFound: !!dlg,
+    resumeText,
+    resumeMatches,
+    hasTextarea: tas.length > 0,
+    addLetter: addLetter ? norm(addLetter.textContent) : '',
+    submitDisabled: submit ? submit.disabled : true,
+    buttons: btns.map(b => norm(b.textContent)).filter(Boolean).slice(0, 30),
+    tail: norm(T).slice(-400)
+  };
+}"""
+
+JS_CLICK_RESUME_CARD = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const scope = dialogs.length ? dialogs[dialogs.length - 1] : document;
+  const b = [...scope.querySelectorAll('button, a[role="button"], [role="button"]')]
+    .find(x => vis(x) && !x.disabled && /₽/.test(norm(x.textContent)));
+  if (b) { b.click(); return true; }
+  return false;
+}"""
+
+JS_CLICK_ADD_LETTER = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const scope = dialogs.length ? dialogs[dialogs.length - 1] : document;
+  const b = [...scope.querySelectorAll('button, a[role="button"], [role="button"]')]
+    .find(x => vis(x) && !x.disabled && /сопроводительное/i.test(norm(x.textContent)));
+  if (b) { b.click(); return true; }
+  return false;
+}"""
+
+JS_SUBMIT_ENABLED = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const scope = dialogs.length ? dialogs[dialogs.length - 1] : document;
+  const btns = [...scope.querySelectorAll('button, a[role="button"], [role="button"]')]
+    .filter(b => vis(b) && /откликнуться/i.test(norm(b.textContent)));
+  return btns.some(b => !b.disabled);
+}"""
+
 JS_FILL_LETTER = r"""(v) => {
   const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const modalSet = new Set();
@@ -115,10 +184,11 @@ JS_FILL_LETTER = r"""(v) => {
   const scope = modal || document;
   const tas = [...scope.querySelectorAll('textarea')].filter(vis);
   const ta = tas[tas.length - 1];
-  if (!ta) return;
+  if (!ta) return false;
   Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(ta, v);
   ta.dispatchEvent(new Event('input', { bubbles: true }));
   ta.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
 }"""
 
 JS_SUBMIT = r"""() => {
@@ -153,6 +223,145 @@ JS_VERIFY = r"""() => {
     if (T.includes(s)) { evidence = s; break; }
   }
   return { evidence, tail: norm(T).slice(-400), buttons: [...document.querySelectorAll('button')].map(b => norm(b.textContent)).filter(Boolean).slice(0, 30) };
+}"""
+
+JS_WAIT_APPLY_BTN = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  return [...document.querySelectorAll('button, a[role="button"], [role="button"]')]
+    .some(b => vis(b) && !b.disabled && /откликнуться/i.test(norm(b.textContent)));
+}"""
+
+JS_RESPONSE_STATE = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const T = document.body.innerText || '';
+  const captcha = /подтвердите, что вы не робот|капча/i.test(T);
+  const fields = [];
+  document.querySelectorAll('textarea, input[type="text"]').filter(vis).forEach(el => {
+    let ctx = '';
+    let p = el.parentElement;
+    for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
+      const t = norm(p.innerText || '');
+      if (t.length > 20) { ctx = t.slice(0, 300); break; }
+    }
+    fields.push({ tag: el.tagName, ph: el.placeholder || '', val: el.value || '', ctx });
+  });
+  const btns = [...document.querySelectorAll('button')].map(b => norm(b.textContent)).filter(Boolean).slice(0, 30);
+  return { captcha, url: location.href, fields, btns, tail: norm(T).slice(-400) };
+}"""
+
+JS_FILL_INCOME = r"""(VAL) => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const setVal = el => {
+    const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, VAL);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const filled = [];
+  document.querySelectorAll('textarea, input[type="text"]').filter(vis).forEach(el => {
+    let ctx = '';
+    let p = el.parentElement;
+    for (let i = 0; i < 6 && p; i++, p = p.parentElement) {
+      const t = norm(p.innerText || '');
+      if (t.length > 20) { ctx = t.slice(0, 300); break; }
+    }
+    if (/доход|зарплат/i.test(ctx) && !el.value) { setVal(el); filled.push(ctx.slice(0, 120)); }
+  });
+  return filled;
+}"""
+
+JS_PAGE_RESUME_TEXT = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const btns = [...document.querySelectorAll('button, a[role="button"], [role="button"]')].filter(vis);
+  const card = btns.find(b => /₽/.test(norm(b.textContent)));
+  return card ? norm(card.textContent).slice(0, 120) : '';
+}"""
+
+JS_PICK_RESUME_OPTION = r"""(TITLE) => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const wanted = norm(TITLE).toLowerCase();
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  const dlg = dialogs[dialogs.length - 1];
+  if (!dlg) return { ok: false, reason: 'no dialog', options: [] };
+  const opts = [...dlg.querySelectorAll('[role="option"], label, li')].filter(vis);
+  const texts = opts.map(o => norm(o.textContent).slice(0, 100));
+  if (!wanted) {
+    if (opts.length) { opts[opts.length - 1].click(); return { ok: true, picked: texts[texts.length - 1] }; }
+    return { ok: false, reason: 'no options', options: texts };
+  }
+  const o = opts.find(x => norm(x.textContent).toLowerCase().includes(wanted));
+  if (o) { o.click(); return { ok: true, picked: norm(o.textContent).slice(0, 100) }; }
+  return { ok: false, reason: 'not found', options: texts };
+}"""
+
+JS_OPEN_LETTER = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const btns = [...document.querySelectorAll('button, a[role="button"], [role="button"]')].filter(b => vis(b) && !b.disabled);
+  const b = btns.find(x => /сопроводительное письмо/i.test(norm(x.textContent)));
+  if (b) { b.click(); return true; }
+  return false;
+}"""
+
+JS_FILL_LETTER_FIELD = r"""(v) => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  let ta = null;
+  const blocks = [...document.querySelectorAll('section, div')].filter(e => vis(e) && /сопроводительное письмо/i.test(norm(e.innerText || '')));
+  for (const blk of blocks) {
+    const t = [...blk.querySelectorAll('textarea')].filter(vis);
+    if (t.length) ta = t[t.length - 1];
+  }
+  if (!ta) {
+    const tas = [...document.querySelectorAll('textarea')].filter(vis);
+    ta = tas[tas.length - 1] || null;
+  }
+  if (!ta) return false;
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(ta, v);
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  ta.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+}"""
+
+JS_SUBMIT_RESPONSE = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const btns = [...document.querySelectorAll('button')].filter(b => vis(b) && !b.disabled);
+  const b = btns.reverse().find(x => /откликнуться/i.test(norm(x.textContent)));
+  if (b) { b.click(); return { label: norm(b.textContent) }; }
+  return { label: '' };
+}"""
+
+JS_POSTSUBMIT_DIALOG = r"""() => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  if (!dialogs.length) return { dialogFound: false };
+  const d = dialogs[dialogs.length - 1];
+  const opts = [...d.querySelectorAll('[role="option"], label, li, button')]
+    .filter(o => vis(o) && norm(o.textContent))
+    .map(o => norm(o.textContent).slice(0, 80)).slice(0, 12);
+  return { dialogFound: true, title: norm(d.innerText || '').slice(0, 120), options: opts };
+}"""
+
+JS_PICK_POSTSUBMIT_OPTION = r"""(prefs) => {
+  const norm = s => (s || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  const vis = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const dialogs = [...document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')].filter(vis);
+  if (!dialogs.length) return { ok: false, reason: 'no dialog' };
+  const d = dialogs[dialogs.length - 1];
+  const opts = [...d.querySelectorAll('[role="option"], label, li, button')].filter(o => vis(o) && !o.disabled);
+  for (const p of prefs) {
+    const o = opts.find(x => norm(x.textContent).includes(p));
+    if (o) { o.click(); return { ok: true, picked: norm(o.textContent).slice(0, 80) }; }
+  }
+  return { ok: false, reason: 'no preferred option',
+           options: opts.map(o => norm(o.textContent).slice(0, 80)).slice(0, 12) };
 }"""
 
 JS_BOOST_SCAN = r"""() => {
@@ -274,14 +483,20 @@ def run_script(script, *extra):
 
 
 async def connect():
-    """Подключение к общему CDP-браузеру. Возвращает (pw, browser, context)."""
+    """Подключение к общему CDP-браузеру. Возвращает (pw, browser, context).
+    Если вкладок нет — открывает «якорную» about:blank: Chromium завершается
+    при закрытии последней вкладки, якорь не даёт скриптам убить браузер."""
     from playwright.async_api import async_playwright
     pw = await async_playwright().start()
     browser = await pw.chromium.connect_over_cdp(CDP_URL, timeout=10000)
     if not browser.contexts:
         await pw.stop()
         raise RuntimeError("нет контекстов в CDP-браузере (%s)" % CDP_URL)
-    return pw, browser, browser.contexts[0]
+    ctx = browser.contexts[0]
+    if not ctx.pages:
+        keeper = await ctx.new_page()
+        await keeper.goto("about:blank")
+    return pw, browser, ctx
 
 
 def delay_ms():
@@ -292,10 +507,246 @@ def delay_ms():
 # Действия
 # ---------------------------------------------------------------------------
 
+async def _apply_on_page(page, vid, resume, letter):
+    """Отклик на одной странице (без guard/record). Возвращает (result, code)."""
+    title = RESUME_TITLES[resume]
+    result = {"id": vid, "resume": resume}
+    await page.goto("https://hh.ru/vacancy/%s" % vid,
+                    wait_until="domcontentloaded", timeout=20000)
+    try:
+        await page.wait_for_function(WAIT_VACANCY_READY, timeout=8000)
+    except Exception:
+        pass
+    await page.wait_for_timeout(300)
+    if await page.evaluate(JS_CAPTCHA):
+        result.update(captcha=True, ok=False)
+        return result, 2
+
+    try:
+        await page.wait_for_function(JS_WAIT_APPLY_BTN, timeout=10000)
+    except Exception:
+        pass
+    clicked = await page.evaluate(JS_CLICK_APPLY)
+    if not clicked:
+        result.update(ok=False, error="no apply button",
+                      buttons=await page.evaluate(JS_GET_BUTTONS))
+        return result, 1
+
+    # Новый flow hh.ru: клик «Откликнуться» либо ведёт на страницу
+    # /applicant/vacancy_response (вакансии со screening-вопросами),
+    # либо открывает диалог «Отклик на вакансию» на странице вакансии.
+    try:
+        await page.wait_for_function(
+            "() => { const v = e => { const r = e.getBoundingClientRect();"
+            " return r.width > 0 && r.height > 0; };"
+            " const dlg = [...document.querySelectorAll"
+            "('[role=\"dialog\"],[role=\"alertdialog\"],[aria-modal=\"true\"]')].some(v);"
+            " return dlg || /\\/applicant\\/vacancy_response/.test(location.href); }",
+            timeout=10000)
+    except Exception:
+        pass
+    await page.wait_for_timeout(400)
+    flow = "page" if "/applicant/vacancy_response" in page.url else "modal"
+
+    if flow == "page":
+        await page.wait_for_timeout(400)
+        st = await page.evaluate(JS_RESPONSE_STATE)
+        if st.get("captcha"):
+            result.update(captcha=True, ok=False)
+            return result, 2
+        filled_q = await page.evaluate(JS_FILL_INCOME, INCOME_ANSWER)
+        other_q = [f for f in st.get("fields", [])
+                   if not re.search(r"доход|зарплат", f.get("ctx") or "", re.I)
+                   and not re.search(r"сопроводительное", f.get("ctx") or "", re.I)]
+        if other_q:
+            result.update(ok=False, error="screening questions need manual answer",
+                          questions=[(f.get("ctx") or "")[:120] for f in other_q],
+                          incomeFilled=filled_q)
+            return result, 1
+        cur_resume = await page.evaluate(JS_PAGE_RESUME_TEXT)
+        need_pick = (not cur_resume) or (title and title.lower() not in cur_resume.lower())
+        if need_pick:
+            if not await page.evaluate(JS_CLICK_RESUME_CARD):
+                result.update(ok=False, error="no resume card",
+                              buttons=st.get("btns"))
+                return result, 1
+            await page.wait_for_timeout(600)
+            pick = await page.evaluate(JS_PICK_RESUME_OPTION, title)
+            if not pick.get("ok"):
+                result.update(ok=False, error="resume not matched",
+                              reason=pick.get("reason"),
+                              availableResumes=pick.get("options"))
+                return result, 1
+            result["resumePicked"] = pick.get("picked")
+            await page.wait_for_timeout(400)
+        else:
+            result["resumePicked"] = cur_resume
+        if letter:
+            if await page.evaluate(JS_OPEN_LETTER):
+                await page.wait_for_timeout(400)
+                if not await page.evaluate(JS_FILL_LETTER_FIELD, letter):
+                    result.update(ok=False, error="no letter field")
+                    return result, 1
+        sub = await page.evaluate(JS_SUBMIT_RESPONSE)
+        if not sub.get("label"):
+            result.update(ok=False, error="no submit button",
+                          buttons=await page.evaluate(JS_GET_BUTTONS))
+            return result, 1
+        # Post-submit dialogs (format / location) — best-effort.
+        post_dialogs = []
+        for _ in range(10):
+            if "/applicant/vacancy_response" not in page.url:
+                break  # redirect done
+            dlg = await page.evaluate(JS_POSTSUBMIT_DIALOG)
+            if dlg.get("dialogFound"):
+                post_dialogs.append(dlg.get("title", ""))
+                picked = await page.evaluate(JS_PICK_POSTSUBMIT_OPTION, POSTSUBMIT_PREFERRED)
+                if not picked.get("ok"):
+                    break  # unhandled dialog
+                await page.wait_for_timeout(500)
+            else:
+                await page.wait_for_timeout(400)  # wait for dialog to appear
+        try:
+            await page.wait_for_url("**/vacancy/%s*" % vid, timeout=15000)
+        except Exception:
+            pass
+        await page.wait_for_timeout(800)
+        r = await page.evaluate(JS_VERIFY)
+        ok = bool(r.get("evidence"))
+        result.update(ok=ok, evidence=r.get("evidence", ""),
+                      submitted=sub.get("label"), submitScope="page",
+                      incomeFilled=filled_q, postDialogs=post_dialogs,
+                      tail="" if ok else r.get("tail", ""),
+                      buttons=[] if ok else r.get("buttons", []))
+        if not ok:
+            return result, 1
+    else:
+        # Dialog-flow: диалог «Отклик на вакансию» на странице вакансии
+        # (карточка-кнопка резюме + сопроводительное письмо + «Откликнуться»).
+        try:
+            await page.wait_for_function(
+                "() => { const v = e => { const r = e.getBoundingClientRect();"
+                " return r.width > 0 && r.height > 0; };"
+                " return [...document.querySelectorAll"
+                "('[role=\"dialog\"],[role=\"alertdialog\"],[aria-modal=\"true\"]')].some(v); }",
+                timeout=6000)
+        except Exception:
+            pass
+        await page.wait_for_timeout(400)
+        st = await page.evaluate(JS_APPLY_DIALOG_STATE, title)
+        if st.get("captcha"):
+            result.update(captcha=True, ok=False)
+            return result, 2
+        if not st.get("dialogFound"):
+            # Fallback: старый modal (radio-кнопки + textarea).
+            state = await page.evaluate(JS_MODAL_STATE, title)
+            if state.get("captcha"):
+                result.update(captcha=True, ok=False)
+                return result, 2
+            if title and not state.get("resumeSelected"):
+                result.update(ok=False, error="resume not matched",
+                              availableResumes=state.get("availableResumes"),
+                              modalFound=state.get("modalFound"),
+                              buttons=state.get("buttons"),
+                              tail=state.get("modalText"))
+                return result, 1
+            if not state.get("hasTextarea"):
+                result.update(ok=False, error="no letter field",
+                              resumeSelected=state.get("resumeSelected"),
+                              buttons=state.get("buttons"),
+                              tail=state.get("modalText"))
+                return result, 1
+            if letter:
+                await page.evaluate(JS_FILL_LETTER, letter)
+                await page.wait_for_timeout(300)
+            sub = await page.evaluate(JS_SUBMIT)
+            if not sub.get("label"):
+                result.update(ok=False, error="no submit button",
+                              submitScope=sub.get("scope"),
+                              buttons=await page.evaluate(JS_GET_BUTTONS))
+                return result, 1
+            await page.wait_for_timeout(1000)
+            r = await page.evaluate(JS_VERIFY)
+            ok = bool(r.get("evidence"))
+            result.update(ok=ok, evidence=r.get("evidence", ""),
+                          submitted=sub.get("label"), submitScope=sub.get("scope"),
+                          tail="" if ok else r.get("tail", ""),
+                          buttons=[] if ok else r.get("buttons", []))
+            if not ok:
+                return result, 1
+            return result, 0
+        # Резюме: в диалоге карточка-кнопка (название + зарплата). Если не та —
+        # открыть выбор и подобрать нужное.
+        if title and not st.get("resumeMatches"):
+            if not await page.evaluate(JS_CLICK_RESUME_CARD):
+                result.update(ok=False, error="resume not matched",
+                              resumeText=st.get("resumeText"),
+                              buttons=st.get("buttons"), tail=st.get("tail"))
+                return result, 1
+            await page.wait_for_timeout(600)
+            pick = await page.evaluate(JS_PICK_RESUME_OPTION, title)
+            if not pick.get("ok"):
+                result.update(ok=False, error="resume not matched",
+                              reason=pick.get("reason"),
+                              availableResumes=pick.get("options"))
+                return result, 1
+            result["resumePicked"] = pick.get("picked")
+            await page.wait_for_timeout(400)
+        # Сопроводительное: поле может быть скрыто за «Добавить сопроводительное».
+        if st.get("hasTextarea"):
+            if letter:
+                if not await page.evaluate(JS_FILL_LETTER, letter):
+                    result.update(ok=False, error="no letter field",
+                                  buttons=await page.evaluate(JS_GET_BUTTONS))
+                    return result, 1
+                await page.wait_for_timeout(300)
+        elif letter:
+            if await page.evaluate(JS_CLICK_ADD_LETTER):
+                await page.wait_for_timeout(400)
+                if not await page.evaluate(JS_FILL_LETTER, letter):
+                    result.update(ok=False, error="no letter field",
+                                  buttons=await page.evaluate(JS_GET_BUTTONS))
+                    return result, 1
+                await page.wait_for_timeout(300)
+        # Submit: ждём, пока «Откликнуться» станет enabled (обязательное письмо).
+        try:
+            await page.wait_for_function(JS_SUBMIT_ENABLED, timeout=8000)
+        except Exception:
+            result.update(ok=False, error="submit not enabled",
+                          buttons=await page.evaluate(JS_GET_BUTTONS))
+            return result, 1
+        sub = await page.evaluate(JS_SUBMIT)
+        if not sub.get("label"):
+            result.update(ok=False, error="no submit button",
+                          submitScope=sub.get("scope"),
+                          buttons=await page.evaluate(JS_GET_BUTTONS))
+            return result, 1
+        await page.wait_for_timeout(1000)
+        r = await page.evaluate(JS_VERIFY)
+        ok = bool(r.get("evidence"))
+        result.update(ok=ok, evidence=r.get("evidence", ""),
+                      submitted=sub.get("label"), submitScope=sub.get("scope"),
+                      tail="" if ok else r.get("tail", ""),
+                      buttons=[] if ok else r.get("buttons", []))
+        if not ok:
+            return result, 1
+    return result, 0
+
+
+def _record_apply(vid, resume, hypothesis, customization):
+    """Запись отклика в CSV (record_apply.py). Возвращает (rc, record)."""
+    rec_cmd = ["record_apply.py", "--vacancy-id", vid,
+               "--resume", resume, "--json"]
+    if hypothesis:
+        rec_cmd += ["--hypothesis", hypothesis]
+    if customization:
+        rec_cmd += ["--customization", customization]
+    return run_script(*rec_cmd)
+
+
 async def do_apply(args):
     vid = args.id
     resume = args.resume
-    title = RESUME_TITLES[resume]
     result = {"id": vid, "resume": resume}
 
     rc, guard = run_script("guard_check.py", "--vacancy-id", vid, "--json")
@@ -307,75 +758,69 @@ async def do_apply(args):
     pw, browser, ctx = await connect()
     page = await ctx.new_page()
     try:
-        await page.goto("https://hh.ru/vacancy/%s" % vid,
-                        wait_until="domcontentloaded", timeout=20000)
-        try:
-            await page.wait_for_function(WAIT_VACANCY_READY, timeout=8000)
-        except Exception:
-            pass
-        await page.wait_for_timeout(300)
-        if await page.evaluate(JS_CAPTCHA):
-            result.update(captcha=True, ok=False)
-            return result, 2
-
-        clicked = await page.evaluate(JS_CLICK_APPLY)
-        if not clicked:
-            result.update(ok=False, error="no apply button",
-                          buttons=await page.evaluate(JS_GET_BUTTONS))
-            return result, 1
-
-        await page.wait_for_timeout(1500)
-        state = await page.evaluate(JS_MODAL_STATE, title)
-        if state.get("captcha"):
-            result.update(captcha=True, ok=False)
-            return result, 2
-        if title and not state.get("resumeSelected"):
-            result.update(ok=False, error="resume not matched",
-                          availableResumes=state.get("availableResumes"),
-                          modalFound=state.get("modalFound"),
-                          buttons=state.get("buttons"),
-                          tail=state.get("modalText"))
-            return result, 1
-        if not state.get("hasTextarea"):
-            result.update(ok=False, error="no letter field",
-                          resumeSelected=state.get("resumeSelected"),
-                          buttons=state.get("buttons"),
-                          tail=state.get("modalText"))
-            return result, 1
-
-        if args.letter:
-            await page.evaluate(JS_FILL_LETTER, args.letter)
-            await page.wait_for_timeout(500)
-
-        sub = await page.evaluate(JS_SUBMIT)
-        if not sub.get("label"):
-            result.update(ok=False, error="no submit button",
-                          submitScope=sub.get("scope"),
-                          buttons=await page.evaluate(JS_GET_BUTTONS))
-            return result, 1
-
-        await page.wait_for_timeout(2000)
-        r = await page.evaluate(JS_VERIFY)
-        ok = bool(r.get("evidence"))
-        result.update(ok=ok, evidence=r.get("evidence", ""),
-                      submitted=sub.get("label"), submitScope=sub.get("scope"),
-                      tail="" if ok else r.get("tail", ""),
-                      buttons=[] if ok else r.get("buttons", []))
-        if ok:
-            rec_cmd = ["record_apply.py", "--vacancy-id", vid,
-                       "--resume", resume, "--json"]
-            if args.hypothesis:
-                rec_cmd += ["--hypothesis", args.hypothesis]
-            if args.customization:
-                rec_cmd += ["--customization", args.customization]
-            rrc, rec = run_script(*rec_cmd)
-            result["record"] = rec
+        res, code = await _apply_on_page(page, vid, resume, args.letter)
+        if res.get("ok"):
+            rrc, rec = _record_apply(vid, resume, args.hypothesis, args.customization)
+            res["record"] = rec
             if rrc != 0:
-                result["record_error"] = True
-        return result, (0 if ok else 1)
+                res["record_error"] = True
+        return res, code
     finally:
         await page.close()
         await pw.stop()
+
+
+async def do_apply_batch(args):
+    """Параллельные отклики: несколько вкладок, один процесс, запись в CSV по очереди.
+    spec: JSON-массив {id, resume, letter, hypothesis, customization}."""
+    with open(args.batch, encoding="utf-8") as f:
+        spec = json.load(f)
+    if not isinstance(spec, list) or not spec:
+        return {"status": "error", "errors": ["пустой или неверный batch"]}, 1
+
+    items, out = [], []
+    for it in spec:
+        rc, guard = run_script("guard_check.py", "--vacancy-id", it["id"], "--json")
+        if rc == 0 and isinstance(guard, dict) and guard.get("status") == "ok":
+            items.append(it)
+        else:
+            out.append({"id": it["id"], "resume": it.get("resume"),
+                        "ok": False, "error": "guard blocked", "guard": guard})
+
+    pw, browser, ctx = await connect()
+    sem = asyncio.Semaphore(max(1, args.concurrency))
+
+    async def worker(it):
+        async with sem:
+            page = await ctx.new_page()
+            try:
+                res, _code = await _apply_on_page(page, it["id"], it["resume"],
+                                                  it.get("letter", ""))
+                return it, res
+            except Exception as e:
+                return it, {"id": it["id"], "resume": it.get("resume"),
+                            "ok": False,
+                            "error": "%s: %s" % (type(e).__name__, e)[:120]}
+            finally:
+                await page.close()
+
+    pairs = await asyncio.gather(*[worker(it) for it in items])
+
+    results = list(out)
+    for it, res in pairs:
+        if res.get("ok"):
+            rrc, rec = _record_apply(it["id"], it["resume"],
+                                     it.get("hypothesis", ""),
+                                     it.get("customization", ""))
+            res["record"] = rec
+            if rrc != 0:
+                res["record_error"] = True
+        results.append(res)
+
+    await pw.stop()
+    ok_count = sum(1 for r in results if r.get("ok"))
+    return {"status": "ok", "ok": ok_count, "total": len(results),
+            "results": results}, 0
 
 
 async def do_boost(args):
@@ -476,6 +921,12 @@ def main():
                           help="Сопроводительное письмо (<=1500 символов)")
     ap_apply.add_argument("--hypothesis", default="")
     ap_apply.add_argument("--customization", default="")
+    ap_apply_batch = sub.add_parser(
+        "apply-batch", help="Параллельные отклики (JSON-батч, несколько вкладок)")
+    ap_apply_batch.add_argument("--batch", required=True,
+                                help="Путь к JSON-массиву {id,resume,letter,hypothesis,customization}")
+    ap_apply_batch.add_argument("--concurrency", type=int, default=3,
+                                help="Макс. параллельных вкладок (по умолчанию 3)")
     ap_boost = sub.add_parser("boost", help="Поднятие резюме")
     ap_boost.add_argument("--resumes", default="", help="R1,R2 (по умолчанию оба)")
     ap_chats = sub.add_parser("chats", help="Чтение чатов (батчи <=5)")
@@ -488,6 +939,10 @@ def main():
         sys.exit(0 if st else 1)
     if args.cmd == "apply":
         res, code = asyncio.run(do_apply(args))
+        print(json.dumps(res, ensure_ascii=False))
+        sys.exit(code)
+    if args.cmd == "apply-batch":
+        res, code = asyncio.run(do_apply_batch(args))
         print(json.dumps(res, ensure_ascii=False))
         sys.exit(code)
     if args.cmd == "boost":

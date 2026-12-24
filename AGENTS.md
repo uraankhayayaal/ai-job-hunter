@@ -153,25 +153,24 @@
 - Отчёт по резюме hh.ru: `data/hh-resumes-report.md`
 - Профиль браузера: `/home/ayaal/.pw-mcp-profile`
 - VNC-пароль (plaintext): `~/.vnc/vnc-password.txt`
-- Юниты: `~/.config/systemd/user/{xvfb,x11vnc,hh-browser}.service`
+- Docker: `Dockerfile`, `docker-compose.yml`, `entrypoint.sh` (корень проекта); история миграции: `.scratch/docker/MIGRATION.md`
 - Лог Remmina: `/tmp/remmina_log_file.log`
 
 ## Инфраструктура
-Браузерный стек (сервер без десктопа):
-- `xvfb.service` — виртуальный дисплей `:99`
-- `hh-browser.service` — Chromium с CDP `:9222` (`--user-data-dir /home/ayaal/.pw-mcp-profile`, `DISPLAY=:99`), автоперезапуск при падении
-- `x11vnc.service` — VNC на `:5901` (localhost, пароль `~/.vnc/vnc-password.txt`) — ручное вмешательство (капча) через Remmina
+Браузерный стек (сервер без десктопа) — docker-compose, контейнер `hh-browser` (образ `hh-playwright-browser:local`, база `mcr.microsoft.com/playwright:v1.64.1-noble`):
+- `entrypoint.sh` (PID 1): Xvfb `:99` (1920×1080×24, wait-loop `xdpyinfo`) → x11vnc `:5901` (localhost, пароль `~/.vnc/passwd`) → Chromium с CDP `:9222` (`--user-data-dir /home/pwuser/pw-profile` = bind `~/.pw-mcp-profile`, `DISPLAY=:99`, `--no-sandbox`)
+- `network_mode: host` — CDP на `127.0.0.1:9222` хоста (Chrome 136+ биндит DevTools только на loopback, `--remote-debugging-address` игнорируется), VNC на `127.0.0.1:5901`
+- `user: "1000:1000"` — профиль `~/.pw-mcp-profile` принадлежит uid 1000 (pwuser в образе = uid 1001 → EACCES)
 - Playwright MCP (`.opencode/opencode.jsonc`) — `--cdp-endpoint http://localhost:9222`: подключается к тому же браузеру, не запускает свой
 - Python-скрипты (`scripts/cdp_actions.py`) — `playwright.sync_api.connect_over_cdp("http://localhost:9222")`
 
-| Юнит | Назначение | Проверка |
+| Компонент | Назначение | Проверка |
 |---|---|---|
-| `xvfb` | Дисплей `:99` | `systemctl --user status xvfb` |
-| `hh-browser` | Chromium CDP `:9222` | `python3 scripts/cdp_actions.py status` (exit 0 = работает) |
-| `x11vnc` | VNC `:5901` | `systemctl --user status x11vnc` |
+| `hh-browser` (контейнер) | Xvfb :99 + x11vnc :5901 + Chromium CDP :9222 | `python3 scripts/cdp_actions.py status` (exit 0 = работает); `docker compose ps` (healthy) |
 
-Запуск (после перезагрузки/впервые): `systemctl --user enable --now xvfb x11vnc hh-browser`.
+Запуск (после перезагрузки/впервые): `cd /home/ayaal/app/hh && docker compose up -d` (автозапуск: `restart: unless-stopped`). Логи: `docker logs hh-browser`. Перезапуск: `docker compose restart` (смена конфига — `up -d --force-recreate`).
 Капча (exit 2) → решить вручную через VNC (Remmina), затем повторить команду.
 Один профиль браузера на всё окружение: не запускать второй Chromium на `~/.pw-mcp-profile` (lock-конфликт).
+Старые systemd-юниты — disabled + masked (файлы в `~/.config/systemd/user.bak/`); откат: `docker compose down && systemctl --user unmask xvfb x11vnc hh-browser && mv ~/.config/systemd/user.bak/{xvfb,hh-browser,x11vnc}.service ~/.config/systemd/user/ && systemctl --user enable --now xvfb x11vnc hh-browser`.
 
-Sandbox: Ubuntu 24.04+/AppArmor блокирует unprivileged user namespaces (ошибка «No usable sandbox!») — в `hh-browser.service` стоит `--no-sandbox` (выделенный автоматизационный браузер).
+Sandbox: Ubuntu 24.04+/AppArmor блокирует unprivileged user namespaces (ошибка «No usable sandbox!») — в `entrypoint.sh` стоит `--no-sandbox` (выделенный автоматизационный браузер в контейнере).

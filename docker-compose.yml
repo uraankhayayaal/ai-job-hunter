@@ -1,0 +1,21 @@
+services:
+  hh-browser:
+    build:
+      context: .
+    image: hh-playwright-browser:local
+    container_name: hh-browser
+    restart: unless-stopped
+    user: "1000:1000"
+    network_mode: host
+    environment:
+      TZ: Europe/Moscow
+    volumes:
+      - /home/ayaal/.pw-mcp-profile:/home/pwuser/pw-profile
+      - /home/ayaal/.vnc/passwd:/vnc/passwd:ro
+    shm_size: "256m"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9222/json/version"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s

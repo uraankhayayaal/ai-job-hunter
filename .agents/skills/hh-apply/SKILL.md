@@ -19,7 +19,7 @@ description: "Отклик на вакансию hh.ru с выбранным р�
 - Вакансия в `data/vacancies.csv`: релевантная, `статус` ≠ отклик, `повтор_не_ранее` не наступил (или пуст).
 - Компания не входит в «Исключённые компании» `data/PROFILE.md`.
 - Пользователь одобрил: вакансия + резюме (R1/R2).
-- Браузер: Chromium с CDP `:9222` (юнит `hh-browser.service`, профиль `~/.pw-mcp-profile`); Playwright MCP подключается через `--cdp-endpoint`; залогинен в hh.ru.
+- Браузер: Chromium с CDP `:9222` (docker-контейнер `hh-browser`, профиль `~/.pw-mcp-profile`); Playwright MCP подключается через `--cdp-endpoint`; залогинен в hh.ru.
 - Скрипты: `scripts/cdp_actions.py` (основной путь), `scripts/guard_check.py`, `scripts/record_apply.py` (фолбэк).
 
 ## Алгоритм

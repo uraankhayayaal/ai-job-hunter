@@ -12,7 +12,7 @@ description: "Поиск и исследование вакансий hh.ru по
 Один раз за цикл (шаг 2 в `docs/process.md`) или по прямому запросу.
 
 ## Пререквизиты
-- Браузер: Chromium с CDP `:9222` (юнит `hh-browser.service`, профиль `~/.pw-mcp-profile`, `DISPLAY=:99`); Playwright MCP подключается через `--cdp-endpoint http://localhost:9222`; залогинен в hh.ru.
+- Браузер: Chromium с CDP `:9222` (docker-контейнер `hh-browser`, профиль `~/.pw-mcp-profile`, `DISPLAY=:99`); Playwright MCP подключается через `--cdp-endpoint http://localhost:9222`; залогинен в hh.ru.
 - Резюме: **R1** (AI-направление), **R2** (PHP/Backend-направление) — хэши и названия — в `data/PROFILE.md` (секция «Резюме»).
 - `data/vacancies.csv` (ключ `id`+`резюме`), `data/vacancies_research.csv` (append-only лог исследований), `data/state.json` (реестр обработанных ID).
 - Скрипты: `scripts/extract_search.js`, `scripts/known_check.py` (early exit), `scripts/pipeline.py`, `scripts/fetch_hh.py` (конкурентный HTTP), `scripts/apply_triage.py`, `scripts/analyze_requirements.py` (фолбэк: `scripts/batch_extract.js`, `scripts/extract_vacancy.js`, `scripts/merge_vacancies.py`).
