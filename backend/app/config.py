@@ -56,6 +56,14 @@ class Settings(BaseSettings):
 
     # --- браузер (CDP)
     browser_cdp_url: str = "http://127.0.0.1:9222"
+    # Пул браузеров на пользователя (этап 4): изолированные Playwright-контексты
+    # на одном CDP-браузере + персистентный storage_state на диске. По умолчанию
+    # выключен, пока не готовы flow «подключить hh.ru» и noVNC (этап 4, tasks 2–3):
+    # per-user контексты без сессии hh.ru мутировать не могут.
+    browser_pool_enabled: bool = False
+    browser_state_dir: str = "~/.hh-saas/browser-state"
+    browser_pool_max_active: int = 16
+    browser_pool_idle_timeout_minutes: int = 60
 
     # --- LLM (BYO): у платформы нет ключей — per-user настройки в таблице user_llm
     # (шифруются Fernet). Без ключа пользователя цикл идёт в детерминированном

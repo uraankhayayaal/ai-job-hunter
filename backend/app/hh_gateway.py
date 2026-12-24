@@ -1,17 +1,20 @@
-"""HH Gateway: подключение hh.ru (промежуточный вариант — общий браузер).
+"""HH Gateway: подключение hh.ru (общий браузер / пул контекстов на пользователя).
 
-Промежуточный вариант: сессия hh.ru живёт в общем CDP-браузере (единый
-контекст, один профиль); per-user данные — hash/заголовок резюме на слот
-(таблица `resumes`). Контекст на пользователя (собственная сессия) — этап 4:
-контракт API и runner не меняются, меняется только источник сессии/контекста
-(этот модуль).
+Два режима (переключаются `BROWSER_POOL_ENABLED`):
 
-Модуль — шов для этапа 4: `build_source_kwargs` возвращает kwargs для
-`get_source("hh", **kwargs)`. При замене на per-user контекст меняется только
-эта функция; эндпоинты и вызов в runner остаются прежними.
+- `shared_browser` (промежуточный): сессия hh.ru живёт в общем CDP-браузере
+  (единый контекст, один профиль); per-user данные — hash/заголовок резюме на
+  слот (таблица `resumes`).
+- `per_user_context` (этап 4): изолированный Playwright-контекст на
+  пользователя в том же CDP-браузере (BrowserPool, core/browser/pool.py) +
+  персистентный storage_state на диске.
 
-Секреты (cookies hh.ru) не хранятся в БД — они в профиле общего браузера
-(см. docs/architecture.md).
+Контракт API и runner не меняются: меняется только `build_source_kwargs`
+(kwargs для `get_source("hh", **kwargs)`) — эндпоинты и вызов в runner
+остаются прежними.
+
+Секреты (cookies hh.ru) не хранятся в БД: общий режим — в профиле браузера;
+pool-режим — в storage_state-файлах (см. docs/architecture.md).
 """
 from __future__ import annotations
 
@@ -26,6 +29,9 @@ from core.storage.sql import SqlStorage
 logger = logging.getLogger(__name__)
 
 MODE_SHARED_BROWSER = "shared_browser"
+MODE_PER_USER_CONTEXT = "per_user_context"
+
+_pool_cache: dict[tuple[str, str], Any] = {}
 
 
 # ------------------------------------------------------------- маппинг резюме
@@ -48,16 +54,42 @@ def load_resumes_mapping(storage: SqlStorage) -> dict[str, dict]:
     return out
 
 
+def get_pool(settings: Settings) -> Any:
+    """Ленивый singleton BrowserPool на процесс api (по cdp_url + state_dir).
+
+    Пул loop-независим (см. core/browser/pool.py): один экземпляр безопасен
+    для всех потоков (job-worker / threadpool FastAPI).
+    """
+    from core.browser import BrowserPool
+
+    key = (settings.browser_cdp_url, str(settings.browser_state_dir))
+    pool = _pool_cache.get(key)
+    if pool is None:
+        pool = BrowserPool(
+            cdp_url=settings.browser_cdp_url,
+            state_dir=settings.browser_state_dir,
+            max_active=settings.browser_pool_max_active,
+            idle_timeout=settings.browser_pool_idle_timeout_minutes * 60.0,
+        )
+        _pool_cache[key] = pool
+    return pool
+
+
 def build_source_kwargs(storage: SqlStorage, settings: Settings) -> dict[str, Any]:
     """Kwargs для `get_source("hh", **kwargs)` — шов для этапа 4.
 
-    Промежуточный вариант: resumes (per-user hash) + общий CDP-браузер.
-    Этап 4: per-user контекст/сессия (контракт не меняется).
+    shared_browser: resumes (per-user hash) + общий CDP-браузер.
+    per_user_context (этап 4, BROWSER_POOL_ENABLED): + pool и user_id —
+    мутации идут в изолированном контексте пользователя.
     """
-    return {
+    kwargs: dict[str, Any] = {
         "resumes": load_resumes_mapping(storage),
         "cdp_url": settings.browser_cdp_url,
     }
+    if settings.browser_pool_enabled:
+        kwargs["pool"] = get_pool(settings)
+        kwargs["user_id"] = storage.user_id
+    return kwargs
 
 
 # ------------------------------------------------------------- построение источника
@@ -87,6 +119,11 @@ def build_source(storage: SqlStorage, settings: Settings, config: dict | None = 
     if config is None:
         config = load_process_config()
     return get_source("hh", config=config, **build_source_kwargs(storage, settings))
+
+
+def browser_mode(settings: Settings) -> str:
+    """Режим браузера: общий (промежуточный) или пул контекстов (этап 4)."""
+    return MODE_PER_USER_CONTEXT if settings.browser_pool_enabled else MODE_SHARED_BROWSER
 
 
 # ------------------------------------------------------------- статус CDP
@@ -122,7 +159,7 @@ def public_view(
     mapping = load_resumes_mapping(storage)
     return {
         "connected": bool(mapping),
-        "mode": MODE_SHARED_BROWSER,
+        "mode": browser_mode(settings),
         "slots": {
             slot: {"has_hash": True, "title": m.get("title", "")}
             for slot, m in sorted(mapping.items())
@@ -146,7 +183,7 @@ def test_connection(
         errors.append("нет слотов резюме с hash (POST /hh/connection)")
     return {
         "ok": not errors,
-        "mode": MODE_SHARED_BROWSER,
+        "mode": browser_mode(settings),
         "cdp": cdp,
         "slots": sorted(mapping.keys()),
         "errors": errors,

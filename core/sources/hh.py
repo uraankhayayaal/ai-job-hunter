@@ -575,6 +575,8 @@ class HHSource(JobSource):
         income_answer: str = "",
         sleep_fn: Callable[[float], None] = time.sleep,
         rng: random.Random | None = None,
+        pool: Any | None = None,
+        user_id: int | None = None,
     ) -> None:
         self._config = config or {}
         self._base_url = base_url.rstrip("/")
@@ -582,6 +584,8 @@ class HHSource(JobSource):
         self._search_dir = Path(search_dir) if search_dir else Path.cwd() / ".scratch" / "vac"
         self._transport = transport
         self._cdp_url = cdp_url
+        self._pool = pool
+        self._user_id = user_id
         self._resumes = {k.strip().upper(): v for k, v in (resumes or {}).items()}
         self._income_answer = income_answer
         self._sleep = sleep_fn
@@ -834,35 +838,58 @@ class HHSource(JobSource):
     # -- CDP-мутации ----------------------------------------------------------
 
     def _cdp_page(self, action: Callable[[Any], Awaitable[dict]]) -> dict:
-        """CDP: своя вкладка, action, закрыть вкладку. Общий браузер не закрываем."""
+        """CDP: своя вкладка, action, закрыть вкладку. Общий браузер не закрываем.
+
+        Pool-режим (этап 4): action в изолированном контексте пользователя
+        (BrowserPool); иначе — дефолтный контекст браузера (общий профиль).
+        """
+        if self._pool is not None:
+            return asyncio.run(self._run_pooled(action))
+        return asyncio.run(self._run_shared(action))
+
+    async def _run_pooled(self, action: Callable[[Any], Awaitable[dict]]) -> dict:
+        """Pool-режим: новая вкладка в контексте пользователя (одна CDP-сессия)."""
+        if self._pool is None:
+            raise SourceError("pool-режим: не задан pool")
+        if self._user_id is None:
+            raise SourceError("pool-режим: нет user_id (build_source должен передать)")
+
+        async def fn(ctx: Any) -> dict:
+            page = await ctx.new_page()
+            try:
+                return await action(page)
+            finally:
+                await page.close()
+
+        return await self._pool.with_context(self._user_id, fn)
+
+    async def _run_shared(self, action: Callable[[Any], Awaitable[dict]]) -> dict:
+        """Общий режим: дефолтный контекст браузера (contexts[0])."""
         from playwright.async_api import async_playwright
 
-        async def run() -> dict:
-            pw = await async_playwright().start()
+        pw = await async_playwright().start()
+        try:
             try:
-                try:
-                    browser = await pw.chromium.connect_over_cdp(
-                        self._cdp_url, timeout=10000
-                    )
-                except Exception as exc:
-                    raise SourceError(
-                        f"CDP: не подключиться к {self._cdp_url}: {exc}"
-                    ) from exc
-                if not browser.contexts:
-                    raise SourceError(f"CDP: нет контекстов браузера ({self._cdp_url})")
-                ctx = browser.contexts[0]
-                if not ctx.pages:
-                    keeper = await ctx.new_page()
-                    await keeper.goto("about:blank")
-                page = await ctx.new_page()
-                try:
-                    return await action(page)
-                finally:
-                    await page.close()
+                browser = await pw.chromium.connect_over_cdp(
+                    self._cdp_url, timeout=10000
+                )
+            except Exception as exc:
+                raise SourceError(
+                    f"CDP: не подключиться к {self._cdp_url}: {exc}"
+                ) from exc
+            if not browser.contexts:
+                raise SourceError(f"CDP: нет контекстов браузера ({self._cdp_url})")
+            ctx = browser.contexts[0]
+            if not ctx.pages:
+                keeper = await ctx.new_page()
+                await keeper.goto("about:blank")
+            page = await ctx.new_page()
+            try:
+                return await action(page)
             finally:
-                await pw.stop()
-
-        return asyncio.run(run())
+                await page.close()
+        finally:
+            await pw.stop()
 
     def apply(
         self,
