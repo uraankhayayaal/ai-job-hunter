@@ -189,6 +189,30 @@ job_events = Table(
 )
 Index("ix_job_events_job", job_events.c.job_id, job_events.c.id)
 
+# --- LLM Gateway (BYO): per-user провайдер + учёт токенов
+# Ключ шифруется (Fernet) и хранится в api_key_encrypted; в открытом виде
+# нигде не логируется. llm_usage — дневной счётчик токенов на пользователя
+# (для per-user лимита и детерминированного режима).
+user_llm = Table(
+    "user_llm", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("provider", String(32), nullable=False, server_default="openai"),
+    Column("base_url", Text()),
+    Column("model", Text()),
+    Column("api_key_encrypted", Text()),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
+llm_usage = Table(
+    "llm_usage", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("date", Date(), primary_key=True),
+    Column("tokens", Integer(), nullable=False, server_default="0"),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -202,4 +226,6 @@ __all__ = [
     "cycles",
     "jobs",
     "job_events",
+    "user_llm",
+    "llm_usage",
 ]

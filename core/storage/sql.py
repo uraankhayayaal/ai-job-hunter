@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from datetime import date
 from typing import TYPE_CHECKING
 
 from sqlalchemy import create_engine, delete, insert, select, update
@@ -28,9 +29,11 @@ from core.models import (
 )
 from core.sql_schema import (
     applications,
+    llm_usage,
     profile,
     resumes,
     state,
+    user_llm,
     vacancies,
     vacancies_research,
 )
@@ -331,6 +334,97 @@ class SqlStorage(Storage):
         with self.engine.connect() as conn:
             row = conn.execute(select(resumes).where(pk)).mappings().first()
         return self._resume_record(row) if row else {}
+
+    # ------------------------------------------------------------- LLM (BYO)
+    def load_llm_settings(self) -> dict | None:
+        """Per-user LLM-настройки (ключ в зашифрованном виде). None — не заданы."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(user_llm).where(user_llm.c.user_id == self.user_id)
+            ).mappings().first()
+        if row is None:
+            return None
+        return {
+            "provider": row["provider"] or "openai",
+            "base_url": row["base_url"],
+            "model": row["model"],
+            "api_key_encrypted": row["api_key_encrypted"],
+        }
+
+    def save_llm_settings(
+        self,
+        provider: str,
+        base_url: str | None,
+        model: str | None,
+        api_key_encrypted: str | None,
+    ) -> None:
+        """Upsert настроек LLM (ключ уже зашифрован; None — очистить ключ)."""
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(user_llm).where(user_llm.c.user_id == self.user_id)
+            ).mappings().first()
+            if existing:
+                conn.execute(
+                    update(user_llm)
+                    .where(user_llm.c.user_id == self.user_id)
+                    .values(
+                        provider=provider,
+                        base_url=base_url,
+                        model=model,
+                        api_key_encrypted=api_key_encrypted,
+                    )
+                )
+            else:
+                conn.execute(
+                    insert(user_llm).values(
+                        user_id=self.user_id,
+                        provider=provider,
+                        base_url=base_url,
+                        model=model,
+                        api_key_encrypted=api_key_encrypted,
+                    )
+                )
+
+    def clear_llm_settings(self) -> None:
+        with self.engine.begin() as conn:
+            conn.execute(delete(user_llm).where(user_llm.c.user_id == self.user_id))
+
+    def load_llm_usage(self, d: date) -> int:
+        """Токены, израсходованные пользователем за день (0, если нет записи)."""
+        with self.engine.connect() as conn:
+            tokens = conn.execute(
+                select(llm_usage.c.tokens).where(
+                    (llm_usage.c.user_id == self.user_id) & (llm_usage.c.date == d)
+                )
+            ).scalar_one_or_none()
+        return int(tokens or 0)
+
+    def add_llm_usage(self, d: date, tokens: int) -> int:
+        """Прибавить токены к дневному счётчику; вернуть итог за день."""
+        if tokens <= 0:
+            return self.load_llm_usage(d)
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(llm_usage.c.tokens).where(
+                    (llm_usage.c.user_id == self.user_id) & (llm_usage.c.date == d)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                conn.execute(
+                    insert(llm_usage).values(
+                        user_id=self.user_id, date=d, tokens=tokens
+                    )
+                )
+            else:
+                conn.execute(
+                    update(llm_usage)
+                    .where(
+                        (llm_usage.c.user_id == self.user_id)
+                        & (llm_usage.c.date == d)
+                    )
+                    .values(tokens=int(existing) + tokens)
+                )
+        return self.load_llm_usage(d)
 
     # ------------------------------------------------------------- утилиты
     @staticmethod

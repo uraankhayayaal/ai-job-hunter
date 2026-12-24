@@ -57,11 +57,11 @@ class Settings(BaseSettings):
     # --- браузер (CDP)
     browser_cdp_url: str = "http://127.0.0.1:9222"
 
-    # --- LLM (классификация вакансий в цикле; пусто -> детерминированный режим)
-    llm_provider: str = "openai"
-    llm_base_url: str = ""
-    llm_api_key: str = ""
-    llm_model: str = ""
+    # --- LLM (BYO): у платформы нет ключей — per-user настройки в таблице user_llm
+    # (шифруются Fernet). Без ключа пользователя цикл идёт в детерминированном
+    # режиме. Дневной лимит токенов на пользователя (0 = без лимита); при
+    # превышении цикл деградирует в детерминированный режим.
+    llm_daily_token_limit: int = 0
 
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":

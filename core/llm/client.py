@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any
@@ -58,10 +59,22 @@ class LLMClient:
         self.model = model
         self.timeout = timeout
         self._transport = transport
+        self.total_tokens = 0
 
     @property
     def enabled(self) -> bool:
         return bool(self.api_key)
+
+    def _add_usage(self, data: dict[str, Any]) -> None:
+        """Накопить токены из usage (OpenAI: total_tokens; Anthropic: input+output)."""
+        usage = data.get("usage")
+        if not isinstance(usage, dict):
+            return
+        total = usage.get("total_tokens")
+        if total is None:
+            total = (usage.get("input_tokens") or 0) + (usage.get("output_tokens") or 0)
+        with contextlib.suppress(TypeError, ValueError):
+            self.total_tokens += int(total or 0)
 
     def _request(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
         client = httpx.Client(transport=self._transport, timeout=self.timeout)
@@ -100,6 +113,7 @@ class LLMClient:
         if max_tokens:
             body["max_tokens"] = max_tokens
         data = self._request(url, headers, body)
+        self._add_usage(data)
         try:
             return data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as e:
@@ -119,6 +133,7 @@ class LLMClient:
         if max_tokens:
             body["max_tokens"] = max_tokens
         data = self._request(url, headers, body)
+        self._add_usage(data)
         try:
             return "".join(b.get("text", "") for b in data["content"])
         except (KeyError, TypeError) as e:

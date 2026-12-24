@@ -29,9 +29,14 @@ CycleFn = Callable[[int, dict, Engine, OnStep], Any]
 
 
 def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep) -> dict:
-    """Реальный цикл: Workspace + SqlStorage (shared engine) + HHSource + LLM."""
+    """Реальный цикл: Workspace + SqlStorage (shared engine) + HHSource + per-user LLM (BYO).
+
+    LLM берётся из настроек пользователя (user_llm, Fernet); без ключа или при
+    превышении дневного лимита токенов — детерминированный режим (llm=None).
+    После цикла токены записываются в llm_usage.
+    """
     from backend.app.config import get_settings
-    from core.llm.client import LLMClient
+    from backend.app.llm_gateway import build_llm_client, record_cycle_usage
     from core.sources import get_source
     from core.storage.sql import SqlStorage
     from core.workspace import Workspace
@@ -42,17 +47,15 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
         storage = SqlStorage(ws, engine=engine)
         cfg = ws.config
         source = get_source("hh", config=cfg)
-        llm = None
-        if settings.llm_api_key:
-            llm = LLMClient(
-                provider=settings.llm_provider,
-                base_url=settings.llm_base_url or None,
-                api_key=settings.llm_api_key,
-                model=settings.llm_model or None,
+        llm, reason = build_llm_client(storage, settings)
+        if llm is None:
+            logger.info(
+                "пользователь %s: LLM отключён (%s) — детерминированный режим",
+                user_id, reason,
             )
         resumes = params.get("resumes")
         top = params.get("top")
-        return run_cycle(
+        report = run_cycle(
             ws,
             source,
             llm,
@@ -61,6 +64,9 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
             storage=storage,
             on_step=on_step,
         )
+        if llm is not None:
+            record_cycle_usage(storage, llm)
+        return report
     finally:
         ws.close()
 

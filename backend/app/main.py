@@ -24,6 +24,7 @@ from backend.app.routers import (
     profile,
     research,
     resumes,
+    settings,
     vacancies,
 )
 from backend.app.runner import JobRunner
@@ -32,7 +33,7 @@ configure_logging(get_settings().log_level)
 
 
 def create_app(runner: JobRunner | None = None) -> FastAPI:
-    settings = get_settings()
+    app_settings = get_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -50,7 +51,7 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
     app = FastAPI(title="ai-job-hunter API", version="0.1.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
+        allow_origins=app_settings.cors_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -65,6 +66,7 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
     app.include_router(cycles.router)
     app.include_router(dashboard.router)
     app.include_router(jobs.router)
+    app.include_router(settings.router)
 
     @app.get("/healthz")
     def healthz() -> dict:

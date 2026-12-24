@@ -48,3 +48,27 @@ class StartJobRequest(BaseModel):
         None, description="Слоты резюме (R1/R2); None -> все активные"
     )
     top: int | None = Field(None, ge=1, le=50, description="Размер топ-N на резюме")
+
+
+class LLMSettingsUpdate(BaseModel):
+    """Обновление настроек LLM (PUT /settings/llm). None-поля не меняются."""
+
+    provider: Literal["openai", "anthropic"] | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = Field(
+        None,
+        description=(
+            "Ключ в открытом виде; шифруется при сохранении. "
+            "null = не менять существующий, \"\" = очистить"
+        ),
+    )
+
+
+class LLMTestRequest(BaseModel):
+    """Тестовый вызов (POST /settings/llm/test). None-поля — из сохранённых."""
+
+    provider: Literal["openai", "anthropic"] | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
