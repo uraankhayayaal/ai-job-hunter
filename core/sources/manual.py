@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 from core.sources.base import JobSource, SourceNotSupported
+from core.sources.registry import register_source
 
 
+@register_source("manual")
 class ManualSource(JobSource):
     """Источник ручного режима (без автоматизации)."""
 

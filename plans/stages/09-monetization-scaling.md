@@ -11,6 +11,7 @@
 > Инкремент 7 (мониторинг и алерты): готово — таблица `system_events` (миграция 0013) + `core/metrics.py` (MetricsStore: record/summary/recent/count_in_window, source_from_error), захуки `runner.py` (captcha/source_error/job_done/job_failed → метрики + алерты), `backend/app/alerting.py` (AlertService: пороги + кулдаун, каналы telegram/email, build_senders), публичный роутер `/monitoring/{status,metrics,events}` (без авторизации), статус-страница `/status` (frontend, автообновление 30 c), настройки `alerts_*` в `.env.example`/`.env.selfhost.example`, тесты (test_metrics, test_alerting, test_monitoring_api, frontend status)
 > Инкремент 8 (бэкапы/DR): готово — `core/backup.py` (manifest sha256/size, verify, prune_old, tar профиля, pg_dump/pg_restore direct и docker-режимы, атомарный create_backup, restore с верификацией), `infra/scripts/backup.py` (CLI backup/restore/verify, `--keep`, env POSTGRES_*/BROWSER_PROFILE_DIR/BACKUP_PG_CONTAINER), `tests/test_backup.py` (22 теста, включая интеграционный Postgres round-trip: dump → drop → restore → проверка строк), доки (`docs/selfhost.md` «Бэкапы и восстановление (DR)», `docs/architecture.md` §13)
 > Инкремент 9 (горизонтальные воркеры): готово — `RUNNER_MODE=process|celery` (config), общая логика исполнения `runner.py::execute_job` (in-process раннер + Celery-задача `tasks.py::run_job`), `celery_app.py` (broker=Redis), `events_bus.py` (NullBus/RedisEventBus, канал `job_events`, nudge-паттерн: Postgres — источник истины, pub/sub — только будит SSE; сбой шины → fallback в опрос БД), SSE-эндпоинт с шиной + fallback, `entrypoint.sh` (`CELERY_WORKER=1` → celery worker без alembic), compose-сервис `worker` (стартует после healthy api), `WORKER_CONCURRENCY`, `tests/test_worker.py` (14 тестов: execute_job, dispatch, eager-задача, шины, SSE), доки (`.env*.example`, `docs/architecture.md` §14, `docs/selfhost.md`)
+> Инкремент 10 (плагинная фреймворк): готово — реестр источников + версионирование контракта `JobSource` (`core/sources/registry.py`: `register_source`/`get_source`/`list_sources`/`get_registered`, `SOURCE_API_VERSION`/`SUPPORTED_API_VERSIONS`, `SourceVersionError`), саморегистрация встроенных адаптеров `@register_source` (hh/habr/getmatch/manual), `api_version` в `JobSource`, `core/sources/__init__.py` (re-export реестра + триггер саморегистрации), `tests/test_source_registry.py` (21 тест: саморегистрация, фабрика через реестр, discovery ±capabilities, сторонний адаптер, версионирование/неподдерживаемая версия, валидация), доки (`docs/adapters.md`, `docs/architecture.md` §15)
 
 ## Цель
 
@@ -44,8 +45,8 @@
 - [ ] 152-ФЗ: хостинг в РФ, согласие, удаление данных по запросу
 
 ### 5. Плагинная фреймворк
-- [ ] Публичные доки для сторонних JobSource-адаптеров
-- [ ] Реестр адаптеров, версионирование
+- [x] Публичные доки для сторонних JobSource-адаптеров — `docs/adapters.md` (контракт JobSource, схема данных, регистрация, версионирование, антибот, ошибки, тесты, ToS)
+- [x] Реестр адаптеров, версионирование — `core/sources/registry.py` (реестр + `SOURCE_API_VERSION`/`SUPPORTED_API_VERSIONS`, саморегистрация `@register_source`, `get_source`/`list_sources`, `SourceVersionError`)
 
 ## Критерии приёмки
 - [ ] Пользователь может оформить подписку и оплатить; лимиты по тарифу работают

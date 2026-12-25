@@ -39,9 +39,15 @@ class CaptchaError(SourceError):
 
 
 class JobSource(ABC):
-    """Протокол источника вакансий."""
+    """Протокол источника вакансий.
+
+    `api_version` — версия контракта, которую реализует адаптер (по умолчанию
+    текущая; см. `core.sources.registry.SOURCE_API_VERSION`). Ядро инстанцирует
+    только адаптеры с версией из `SUPPORTED_API_VERSIONS`.
+    """
 
     name: str = "abstract"
+    api_version: str = "1"
 
     @property
     @abstractmethod

@@ -24,6 +24,7 @@ import httpx
 
 from core.sources.base import CaptchaError, JobSource, SourceError
 from core.sources.hh_text import CAPTCHA_MARK, REMOTE_RE, html_to_lines
+from core.sources.registry import register_source
 
 HABR_SOURCE = "habr"
 
@@ -90,6 +91,7 @@ def _detail_sections(html: str) -> dict[str, str]:
     return out
 
 
+@register_source("habr")
 class HabrSource(JobSource):
     """Адаптер career.habr.com: HTML-поиск и HTML-детали, отклики — вручную.
 

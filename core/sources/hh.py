@@ -32,6 +32,7 @@ from core.sources.base import (
     SourceNotSupported,
 )
 from core.sources.hh_text import CAPTCHA_MARK, html_to_lines, parse_details
+from core.sources.registry import register_source
 
 UA_LIST = [
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -552,6 +553,7 @@ JS_NEGOTIATIONS_EXTRACT = r"""async () => {
   };
 }"""
 
+@register_source("hh")
 class HHSource(JobSource):
     """Адаптер hh.ru.
 

@@ -25,6 +25,7 @@ import httpx
 
 from core.sources.base import CaptchaError, JobSource, SourceError
 from core.sources.hh_text import CAPTCHA_MARK, html_to_lines
+from core.sources.registry import register_source
 
 GETMATCH_SOURCE = "getmatch"
 
@@ -63,6 +64,7 @@ def _kw_pattern(kw: str) -> re.Pattern[str]:
     return re.compile(r"\b" + re.escape(_norm(kw)) + r"\b")
 
 
+@register_source("getmatch")
 class GetMatchSource(JobSource):
     """Адаптер getmatch.ru: JSON-API поиск и локальные детали, отклики — вручную.
 
