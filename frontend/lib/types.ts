@@ -361,7 +361,10 @@ export interface BillingSubscription {
   pro_renews_at: string | null;
   status: string;
   active: boolean;
-  max_resumes: number;
+  /** false — режим self-host (open-core): безлимит, оплаты нет. */
+  billing_enabled: boolean;
+  /** null — безлимит (self-host). */
+  max_resumes: number | null;
   resume_count: number;
   token_balance: number;
   pro_price_rub: number;
@@ -373,8 +376,11 @@ export interface BillingUsage {
   applications: number;
   llm_tokens: number;
   token_balance: number;
-  max_resumes: number;
+  /** null — безлимит (self-host). */
+  max_resumes: number | null;
   active: boolean;
+  /** false — режим self-host (open-core). */
+  billing_enabled: boolean;
 }
 
 export interface TokenPackage {

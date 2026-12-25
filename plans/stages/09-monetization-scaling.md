@@ -7,6 +7,7 @@
 > Инкремент 3 (топ-апы токенов): готово — каталог пакетов (config), платёж за пакет (POST /billing/topup), webhook `token_topup` → add_tokens, идемпотентность webhook по payment_id (processed_payments)
 > Инкремент 4 (UI «Тариф и оплата»): готово — страница `/lk/billing` + `BillingPanel` (тариф/лимиты/баланс, покупка Pro и топ-апов → редирект в ЮKassa, автообновление после возврата), `pro_price_rub` в `/billing/subscription`, `billing_return_url` → `/lk/billing`
 > Инкремент 5 (фискальные чеки 54-ФЗ): готово — чек на успешный платёж (webhook → ЮKassa Receipts API), таблица `receipts` (дедуп по payment_id, status pending/sent/failed), email покупателя из users, сбой чека не ломает обработку платежа
+> Инкремент 6 (open-core / self-host): готово — флаг `BILLING_ENABLED` (self-host: безлимит, шлюз выключен), обход лимитов (`backend/app/limits.py`), billing-роутер адаптирован (синтетическая pro-подписка, пустые пакеты, 503 на subscribe/topup/webhook), фронтенд «Self-host» (бейдж, ∞ резюме, без Pro/топ-апов), `LICENSE` (MIT) + проприетарные маркеры в billing-файлах, `.env.selfhost.example` + `docs/selfhost.md`, тесты self-host/SaaS
 
 ## Цель
 
@@ -24,10 +25,11 @@
 - [ ] Ценообразование — закрыть открытый вопрос (`product_plan.md` §5.1)
 
 ### 2. Open-core / self-hosted
-- [ ] docker-compose для self-host: Postgres + API + web + browser pool (+ noVNC)
-- [ ] Конфиг (.env), доки установки, обновления
-- [ ] Разделение лицензий: ядро (core, API, ЛК, browser pool) — MIT/Apache-2.0; SaaS-надстройки (биллинг, team) — проприетарные
-- [ ] Мульти-тенантная модель одна: single-user = один user_id
+- [x] docker-compose для self-host: Postgres + API + web + browser pool (+ noVNC) — `docker-compose.yml` (postgres, redis, api, web, browser: Xvfb+noVNC+CDP)
+- [x] Конфиг (.env), доки установки, обновления — `.env.selfhost.example` + `docs/selfhost.md` (установка, быстрый старт, LLM, отличия от SaaS)
+- [x] Разделение лицензий: ядро (core, API, ЛК, browser pool) — MIT; SaaS-надстройки (биллинг) — проприетарные — `LICENSE` (MIT) + маркеры «SaaS-надстройка (open-core)» в billing-файлах
+- [x] Мульти-тенантная модель одна: single-user = один user_id — `SqlStorage` изолирован по `user_id`; self-host = один пользователь
+- [x] Флаг `BILLING_ENABLED` (self-host): безлимит (обход лимитов через `limits.py`), шлюз выключен (503 на платежи/webhook), синтетическая pro-подписка, фронтенд «Self-host»
 
 ### 3. Мониторинг и алерты
 - [ ] Частота капч, ошибки hh.ru/habr/getmatch, здоровье пула браузеров

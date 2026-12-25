@@ -47,6 +47,7 @@ const trialSub: BillingSubscription = {
   pro_renews_at: null,
   status: "active",
   active: true,
+  billing_enabled: true,
   max_resumes: 1,
   resume_count: 1,
   token_balance: 5000,
@@ -62,6 +63,21 @@ const proSub: BillingSubscription = {
   resume_count: 3,
 };
 
+const selfHostSub: BillingSubscription = {
+  tier: "pro",
+  trial_started_at: null,
+  trial_ends_at: null,
+  pro_started_at: null,
+  pro_renews_at: null,
+  status: "active",
+  active: true,
+  billing_enabled: false,
+  max_resumes: null,
+  resume_count: 2,
+  token_balance: 0,
+  pro_price_rub: 0,
+};
+
 const usage: BillingUsage = {
   resumes: 1,
   cycles: 2,
@@ -70,6 +86,7 @@ const usage: BillingUsage = {
   token_balance: 5000,
   max_resumes: 1,
   active: true,
+  billing_enabled: true,
 };
 
 const packages: TokenPackage[] = [
@@ -103,6 +120,25 @@ describe("BillingPanel", () => {
     expect(screen.getByText("Pro")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Перейти на Pro/ })).not.toBeInTheDocument();
     expect(screen.getByText("резюме: 3/10")).toBeInTheDocument();
+  });
+
+  it("рендерит self-host: безлимит, без кнопки Pro и без топ-апов", async () => {
+    vi.mocked(api.getSubscription).mockResolvedValue(selfHostSub);
+    vi.mocked(api.getUsage).mockResolvedValue({
+      ...usage,
+      billing_enabled: false,
+      max_resumes: null,
+    });
+    vi.mocked(api.getPackages).mockResolvedValue({ packages: [] });
+    render(<BillingPanel />);
+    expect(await screen.findByText("Тариф")).toBeInTheDocument();
+    expect(screen.getByText("Self-host")).toBeInTheDocument();
+    expect(screen.getByText("резюме: 2/∞")).toBeInTheDocument();
+    expect(
+      screen.getByText("Self-host (open-core): безлимит по резюме и времени, оплаты нет"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Перейти на Pro/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("Топ-апы токенов")).not.toBeInTheDocument();
   });
 
   it("клик «Перейти на Pro» → subscribePro + редирект на оплату", async () => {

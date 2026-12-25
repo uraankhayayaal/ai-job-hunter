@@ -91,6 +91,7 @@ export function BillingPanel() {
   if (error && !sub) return <div className="form-error">{error}</div>;
 
   const isPro = sub?.tier === "pro";
+  const isSelfHost = sub?.billing_enabled === false;
 
   return (
     <>
@@ -98,27 +99,34 @@ export function BillingPanel() {
         <h2>Тариф</h2>
         {sub && (
           <div className="chip-row" style={{ marginBottom: "1rem" }}>
-            <span className={`badge ${isPro ? "badge-success" : "badge-warning"}`}>
-              {isPro ? "Pro" : "Trial"}
+            <span
+              className={`badge ${
+                isSelfHost ? "badge-success" : isPro ? "badge-success" : "badge-warning"
+              }`}
+            >
+              {isSelfHost ? "Self-host" : isPro ? "Pro" : "Trial"}
             </span>
             <span className={`badge ${sub.active ? "badge-success" : "badge-danger"}`}>
               {sub.active ? "активен" : "истёк"}
             </span>
             <span className="badge">
-              резюме: {sub.resume_count}/{sub.max_resumes}
+              резюме: {sub.resume_count}/{sub.max_resumes === null ? "∞" : sub.max_resumes}
             </span>
             <span className="badge">
               баланс токенов: {sub.token_balance.toLocaleString("ru-RU")}
             </span>
           </div>
         )}
-        {sub && !isPro && (
+        {sub && isSelfHost && (
+          <p className="muted">Self-host (open-core): безлимит по резюме и времени, оплаты нет</p>
+        )}
+        {sub && !isSelfHost && !isPro && (
           <p className="muted">Trial до {fmtDate(sub.trial_ends_at)} · 1 резюме · 1 день</p>
         )}
-        {sub && isPro && sub.pro_started_at && (
+        {sub && !isSelfHost && isPro && sub.pro_started_at && (
           <p className="muted">Pro с {fmtDate(sub.pro_started_at)} · безлимит по времени</p>
         )}
-        {sub && !isPro && (
+        {sub && !isSelfHost && !isPro && (
           <button className="btn btn-primary" onClick={buyPro} disabled={busy}>
             {busy
               ? "Создаём платёж…"
@@ -133,46 +141,48 @@ export function BillingPanel() {
         )}
       </div>
 
-      <div className="card">
-        <h2>Топ-апы токенов</h2>
-        {packages.length > 0 ? (
-          <div className="table-wrap">
-            <table className="data">
-              <thead>
-                <tr>
-                  <th>Пакет</th>
-                  <th>Токенов</th>
-                  <th>Цена</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {packages.map((pkg) => (
-                  <tr key={pkg.id}>
-                    <td>{pkg.id}</td>
-                    <td>{pkg.tokens.toLocaleString("ru-RU")}</td>
-                    <td>{pkg.price_rub.toLocaleString("ru-RU")} ₽</td>
-                    <td>
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => buyPackage(pkg)}
-                        disabled={busy}
-                      >
-                        Купить
-                      </button>
-                    </td>
+      {!isSelfHost && (
+        <div className="card">
+          <h2>Топ-апы токенов</h2>
+          {packages.length > 0 ? (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr>
+                    <th>Пакет</th>
+                    <th>Токенов</th>
+                    <th>Цена</th>
+                    <th></th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <Empty text="Пакеты недоступны" />
-        )}
-        <p className="muted" style={{ marginTop: "0.75rem" }}>
-          Токены списываются при запуске циклов с дефолтной моделью платформы.
-        </p>
-      </div>
+                </thead>
+                <tbody>
+                  {packages.map((pkg) => (
+                    <tr key={pkg.id}>
+                      <td>{pkg.id}</td>
+                      <td>{pkg.tokens.toLocaleString("ru-RU")}</td>
+                      <td>{pkg.price_rub.toLocaleString("ru-RU")} ₽</td>
+                      <td>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => buyPackage(pkg)}
+                          disabled={busy}
+                        >
+                          Купить
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty text="Пакеты недоступны" />
+          )}
+          <p className="muted" style={{ marginTop: "0.75rem" }}>
+            Токены списываются при запуске циклов с дефолтной моделью платформы.
+          </p>
+        </div>
+      )}
 
       {error && <div className="form-error">{error}</div>}
       {msg && <div className={msg.ok ? "form-ok" : "form-error"}>{msg.text}</div>}

@@ -1,5 +1,8 @@
 """Биллинг (этап 9, инкремент 5): таблица receipts (фискальные чеки 54-ФЗ).
 
+SaaS-надстройка (open-core): не требуется для self-host — отключается
+флагом BILLING_ENABLED=false (владелец безлимитен).
+
 Revision ID: 0012
 Revises: 0011
 Create Date: 2026-12-25

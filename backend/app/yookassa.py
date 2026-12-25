@@ -1,5 +1,8 @@
 """Клиент ЮKassa API v3: создание платежа + верификация webhook.
 
+SaaS-надстройка (open-core): не требуется для self-host — отключается
+флагом BILLING_ENABLED=false (владелец безлимитен).
+
 Инжектится httpx.Client (в тестах — httpx.MockTransport), поэтому клиент
 детерминированно тестируется без сети. Авторизация — HTTP Basic
 (shop_id:secret_key). Webhook проверяется по X-Signature:

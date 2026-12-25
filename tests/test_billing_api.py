@@ -615,3 +615,109 @@ def test_update_existing_resume_allowed_when_expired(client, engine):
     # обновление существующего слота — не новый слот, биллинг не проверяется
     r2 = client.put("/resumes/R1", json={"role": "Senior Go Developer"}, headers=_auth_header(tokens))
     assert r2.status_code == 200, r2.text
+
+
+# ------------------------------------------------------------------ self-host (open-core)
+@pytest.fixture
+def self_host(monkeypatch):
+    """Режим self-host: BILLING_ENABLED=false (безлимит, шлюз не используется)."""
+    monkeypatch.setenv("BILLING_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def test_selfhost_subscription_synthetic_pro(client, engine, self_host):
+    tokens, _ = _register(client)
+    r = client.get("/billing/subscription", headers=_auth_header(tokens))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["tier"] == "pro"
+    assert body["active"] is True
+    assert body["billing_enabled"] is False
+    assert body["max_resumes"] is None  # безлимит
+    assert body["resume_count"] == 0
+    assert body["pro_price_rub"] == 0
+
+
+def test_selfhost_usage_unlimited(client, engine, self_host):
+    tokens, _ = _register(client)
+    r = client.get("/billing/usage", headers=_auth_header(tokens))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["max_resumes"] is None  # безлимит
+    assert body["active"] is True
+    assert body["billing_enabled"] is False
+
+
+def test_selfhost_packages_empty(client, self_host):
+    r = client.get("/billing/packages")
+    assert r.status_code == 200, r.text
+    assert r.json()["packages"] == []
+
+
+def test_selfhost_subscribe_disabled(client, engine, self_host):
+    tokens, _ = _register(client)
+    r = client.post("/billing/subscribe", headers=_auth_header(tokens))
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "billing_disabled"
+
+
+def test_selfhost_topup_disabled(client, engine, self_host):
+    tokens, _ = _register(client)
+    r = client.post("/billing/topup", json={"package_id": "100k"}, headers=_auth_header(tokens))
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "billing_disabled"
+
+
+def test_selfhost_webhook_disabled(client, engine, self_host):
+    tokens, user_id = _register(client)
+    body = _webhook_body(user_id)
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "billing_disabled"
+
+
+def test_selfhost_unlimited_resumes(client, engine, self_host):
+    tokens, _ = _register(client)
+    # self-host: безлимит — 3 слота резюме (trial в SaaS заблокировал бы 2-й)
+    for i, role in enumerate(["Go Developer", "AI Engineer", "SRE"], start=1):
+        r = client.put(f"/resumes/R{i}", json={"role": role}, headers=_auth_header(tokens))
+        assert r.status_code == 200, r.text
+
+
+def test_selfhost_limits_bypassed(client, engine, self_host):
+    from backend.app.limits import (
+        enforce_can_apply,
+        enforce_can_create_resume,
+        enforce_can_run_cycle,
+    )
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    _expire_trial(user_id, engine)  # даже с истёкшим trial — безлимит
+    now = datetime.now(UTC)
+    assert enforce_can_create_resume(st, resume_count=99, now=now) == (True, "")
+    assert enforce_can_run_cycle(st, now=now) == (True, "")
+    assert enforce_can_apply(st, now=now) == (True, "")
+
+
+def test_saas_limits_enforced_when_billing_enabled(client, engine):
+    from backend.app.limits import (
+        enforce_can_apply,
+        enforce_can_create_resume,
+        enforce_can_run_cycle,
+    )
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    _expire_trial(user_id, engine)  # trial истёк → лимиты действуют
+    now = datetime.now(UTC)
+    ok, _ = enforce_can_create_resume(st, resume_count=1, now=now)
+    assert ok is False  # 1 >= 1 (лимит trial)
+    ok, _ = enforce_can_run_cycle(st, now=now)
+    assert ok is False
+    ok, _ = enforce_can_apply(st, now=now)
+    assert ok is False

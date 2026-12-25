@@ -14,9 +14,9 @@ from backend.app.config import Settings, get_settings
 from backend.app.deps import get_user_storage
 from backend.app.errors import ApiError
 from backend.app.hh_gateway import build_source, load_process_config
+from backend.app.limits import enforce_can_apply
 from backend.app.schemas.data import ApplyRequest, VacancyUpdate
 from backend.app.serializers import application_to_api, paginate, vacancy_to_api
-from core.billing import can_apply
 from core.models import DEFAULT_SOURCE
 from core.status import (
     TERMINAL_VACANCY_STATUSES,
@@ -129,8 +129,9 @@ def apply_to_vacancy(
     `manual=true` — ручной режим (отклик сделан на сайте, например habr/getmatch):
     source.apply не вызывается, только guard + фиксация в БД.
     """
-    # Биллинг (этап 9): отклик — только при активной подписке.
-    ok, reason = can_apply(storage.load_subscription(), datetime.now(UTC))
+    # Биллинг (этап 9): отклик — только при активной подписке
+    # (self-host — безлимит).
+    ok, reason = enforce_can_apply(storage, datetime.now(UTC))
     if not ok:
         raise ApiError("billing_required", reason, 402)
     cfg = load_process_config()

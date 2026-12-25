@@ -102,6 +102,10 @@ class Settings(BaseSettings):
     # --- Биллинг (этап 9): тарифы trial/pro + платёжный шлюз ЮKassa.
     # Цена Pro — плейсхолдер до решения ценообразования (product_plan.md §5.1);
     # лимиты тарифов (1/10 резюме, 1 день) — в core/billing.py, не здесь.
+    # billing_enabled=false — режим self-host (open-core): платёжный шлюз не
+    # используется, тарифные лимиты не применяются (владелец системы безлимитен),
+    # подписка отображается как «Self-host». SaaS (дефолт) — true.
+    billing_enabled: bool = True
     pro_price_rub: int = 990
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""

@@ -1,5 +1,8 @@
 """REST API: биллинг — подписка (trial/pro), метринг, оплата (ЮKassa), топ-апы.
 
+SaaS-надстройка (open-core): не требуется для self-host — отключается
+флагом BILLING_ENABLED=false (синтетическая pro-подписка, 503 на платежи).
+
 GET  /billing/subscription — текущая подписка (+ бэкфилл trial, лимиты, баланс).
 GET  /billing/usage        — метринг использования (циклы, токены, отклики).
 GET  /billing/packages     — каталог пакетов токенов (топ-апы).
@@ -65,12 +68,36 @@ def _require_configured(yk: YooKassaClient) -> None:
         )
 
 
+def _require_billing_enabled(settings: Settings) -> None:
+    """Self-host (billing выключен): платежи недоступны."""
+    if not settings.billing_enabled:
+        raise ApiError("billing_disabled", "биллинг отключён (self-host)", 503)
+
+
 def _subscription_view(storage: SqlStorage, now: datetime, settings: Settings) -> dict:
+    if not settings.billing_enabled:
+        # Self-host (open-core): владелец системы безлимитен, тарифов нет.
+        # max_resumes=None — безлимит (фронтенд показывает «безлимит»).
+        return {
+            "tier": "pro",
+            "trial_started_at": None,
+            "trial_ends_at": None,
+            "pro_started_at": None,
+            "pro_renews_at": None,
+            "status": "active",
+            "active": True,
+            "billing_enabled": False,
+            "max_resumes": None,
+            "resume_count": storage.count_resumes(),
+            "token_balance": storage.load_token_balance(),
+            "pro_price_rub": 0,
+        }
     sub = ensure_trial_subscription(storage, now)
     limits = get_tier(sub.get("tier"))
     return {
         **sub,
         "active": subscription_active(sub, now),
+        "billing_enabled": True,
         "max_resumes": limits.max_resumes,
         "resume_count": storage.count_resumes(),
         "token_balance": storage.load_token_balance(),
@@ -90,19 +117,32 @@ def get_subscription(
 @router.get("/usage")
 def get_usage(
     storage: SqlStorage = Depends(get_user_storage),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     now = datetime.now(UTC)
+    summary = storage.usage_summary()
+    if not settings.billing_enabled:
+        # Self-host: безлимит, метринг остаётся для информирования.
+        summary["max_resumes"] = None
+        summary["active"] = True
+        summary["billing_enabled"] = False
+        return summary
     sub = ensure_trial_subscription(storage, now)
     limits = get_tier(sub.get("tier"))
-    summary = storage.usage_summary()
     summary["max_resumes"] = limits.max_resumes
     summary["active"] = subscription_active(sub, now)
+    summary["billing_enabled"] = True
     return summary
 
 
 @router.get("/packages")
 def list_packages(settings: Settings = Depends(get_settings)) -> dict:
-    """Каталог пакетов токенов (топ-апы): id, объём, цена."""
+    """Каталог пакетов токенов (топ-апы): id, объём, цена.
+
+    Self-host — пустой каталог (платёжный шлюз не используется).
+    """
+    if not settings.billing_enabled:
+        return {"packages": []}
     return {"packages": [pkg.model_dump() for pkg in settings.token_packages]}
 
 
@@ -112,6 +152,7 @@ def subscribe(
     yk: YooKassaClient = Depends(get_yookassa),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    _require_billing_enabled(settings)
     _require_configured(yk)
     try:
         return subscribe_pro(storage, yk, settings)
@@ -126,6 +167,7 @@ def topup(
     yk: YooKassaClient = Depends(get_yookassa),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    _require_billing_enabled(settings)
     _require_configured(yk)
     try:
         return subscribe_tokens(storage, yk, settings, body.package_id)
@@ -147,6 +189,7 @@ async def webhook(
     yk: YooKassaClient = Depends(get_yookassa),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    _require_billing_enabled(settings)
     raw = await request.body()
     signature = request.headers.get("X-Signature", "")
     if not yk.verify_webhook(raw, signature):

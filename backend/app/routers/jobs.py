@@ -17,9 +17,9 @@ from fastapi.responses import StreamingResponse
 from backend.app.db import get_engine
 from backend.app.deps import get_current_user, get_user_storage
 from backend.app.errors import ApiError
+from backend.app.limits import enforce_can_run_cycle
 from backend.app.models import User
 from backend.app.schemas.data import StartJobRequest
-from core.billing import can_run_cycle
 from core.jobs import (
     TERMINAL_STATUSES,
     JobError,
@@ -39,8 +39,9 @@ def get_user_job_store(user: User = Depends(get_current_user)) -> JobStore:
 
 
 def _check_billing(storage: SqlStorage) -> None:
-    """Биллинг (этап 9): запуск/повтор цикла — только при активной подписке."""
-    ok, reason = can_run_cycle(storage.load_subscription(), datetime.now(UTC))
+    """Биллинг (этап 9): запуск/повтор цикла — только при активной подписке
+    (self-host — безлимит)."""
+    ok, reason = enforce_can_run_cycle(storage, datetime.now(UTC))
     if not ok:
         raise ApiError("billing_required", reason, 402)
 
