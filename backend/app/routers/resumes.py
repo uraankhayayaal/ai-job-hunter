@@ -1,6 +1,8 @@
 """REST API: слоты резюме (R1/R2): список, обновление, история, поднятие."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends
 
 from backend.app.boost_service import perform_boost
@@ -9,6 +11,7 @@ from backend.app.deps import get_user_storage
 from backend.app.errors import ApiError
 from backend.app.hh_gateway import build_source, load_process_config
 from backend.app.schemas.data import ResumeHistoryEntry, ResumeUpdate
+from core.billing import can_create_resume
 from core.storage.sql import SqlStorage
 
 router = APIRouter(prefix="/resumes", tags=["resumes"])
@@ -30,6 +33,14 @@ def upsert_resume(
     slot = slot.strip()
     if not slot:
         raise ApiError("validation", "пустой слот резюме", 422)
+    # Биллинг (этап 9): новый слот резюме — только в пределах лимита тарифа.
+    existing = storage.load_resumes()
+    if slot not in existing:
+        ok, reason = can_create_resume(
+            storage.load_subscription(), len(existing), datetime.now(UTC)
+        )
+        if not ok:
+            raise ApiError("billing_required", reason, 402)
     rec = storage.upsert_resume(
         slot,
         role=body.role,

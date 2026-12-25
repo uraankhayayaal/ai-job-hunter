@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import create_engine, delete, insert, select, update
+from sqlalchemy import create_engine, delete, func, insert, select, update
 from sqlalchemy.engine import Engine
 
 from core.dates import parse_date, today_str
@@ -29,11 +29,13 @@ from core.models import (
 )
 from core.sql_schema import (
     applications,
+    cycles,
     llm_usage,
     profile,
     resumes,
     resumes_history,
     state,
+    subscription,
     user_llm,
     user_settings,
     vacancies,
@@ -543,6 +545,81 @@ class SqlStorage(Storage):
                     .values(tokens=int(existing) + tokens)
                 )
         return self.load_llm_usage(d)
+
+    # ------------------------------------------------------------- биллинг
+    def load_subscription(self) -> dict | None:
+        """Подписка пользователя (dict) или None, если ещё не создана."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(subscription).where(subscription.c.user_id == self.user_id)
+            ).mappings().first()
+        return dict(row) if row else None
+
+    def save_subscription(self, sub: dict) -> None:
+        """Upsert подписки (одна строка на user_id)."""
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(subscription.c.user_id).where(subscription.c.user_id == self.user_id)
+            ).scalar_one_or_none()
+            values = dict(
+                tier=sub.get("tier") or "trial",
+                trial_started_at=sub.get("trial_started_at"),
+                trial_ends_at=sub.get("trial_ends_at"),
+                pro_started_at=sub.get("pro_started_at"),
+                pro_renews_at=sub.get("pro_renews_at"),
+                status=sub.get("status") or "active",
+            )
+            if existing is None:
+                conn.execute(insert(subscription).values(user_id=self.user_id, **values))
+            else:
+                conn.execute(
+                    update(subscription)
+                    .where(subscription.c.user_id == self.user_id)
+                    .values(**values)
+                )
+
+    def count_resumes(self) -> int:
+        """Число слотов резюме пользователя."""
+        with self.engine.connect() as conn:
+            n = conn.execute(
+                select(func.count()).select_from(resumes).where(resumes.c.user_id == self.user_id)
+            ).scalar_one()
+        return int(n or 0)
+
+    def count_cycles(self) -> int:
+        """Число циклов пользователя."""
+        with self.engine.connect() as conn:
+            n = conn.execute(
+                select(func.count()).select_from(cycles).where(cycles.c.user_id == self.user_id)
+            ).scalar_one()
+        return int(n or 0)
+
+    def count_applications(self) -> int:
+        """Число откликов пользователя."""
+        with self.engine.connect() as conn:
+            n = conn.execute(
+                select(func.count())
+                .select_from(applications)
+                .where(applications.c.user_id == self.user_id)
+            ).scalar_one()
+        return int(n or 0)
+
+    def total_llm_tokens(self) -> int:
+        """Суммарные токены LLM за всё время (0, если нет записей)."""
+        with self.engine.connect() as conn:
+            total = conn.execute(
+                select(func.sum(llm_usage.c.tokens)).where(llm_usage.c.user_id == self.user_id)
+            ).scalar_one_or_none()
+        return int(total or 0)
+
+    def usage_summary(self) -> dict:
+        """Сводка метринга для /billing/usage."""
+        return {
+            "resumes": self.count_resumes(),
+            "cycles": self.count_cycles(),
+            "applications": self.count_applications(),
+            "llm_tokens": self.total_llm_tokens(),
+        }
 
     # ------------------------------------------------------------- утилиты
     @staticmethod

@@ -9,20 +9,23 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from backend.app.db import get_engine
-from backend.app.deps import get_current_user
+from backend.app.deps import get_current_user, get_user_storage
 from backend.app.errors import ApiError
 from backend.app.models import User
 from backend.app.schemas.data import StartJobRequest
+from core.billing import can_run_cycle
 from core.jobs import (
     TERMINAL_STATUSES,
     JobError,
     JobStore,
 )
+from core.storage.sql import SqlStorage
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -33,6 +36,13 @@ _POLL_SECONDS = 1.0
 def get_user_job_store(user: User = Depends(get_current_user)) -> JobStore:
     """JobStore текущего пользователя (общий engine, изоляция по user_id)."""
     return JobStore(get_engine(), user.id)
+
+
+def _check_billing(storage: SqlStorage) -> None:
+    """Биллинг (этап 9): запуск/повтор цикла — только при активной подписке."""
+    ok, reason = can_run_cycle(storage.load_subscription(), datetime.now(UTC))
+    if not ok:
+        raise ApiError("billing_required", reason, 402)
 
 
 def job_to_api(job: dict) -> dict:
@@ -62,7 +72,9 @@ def start_job(
     body: StartJobRequest,
     request: Request,
     store: JobStore = Depends(get_user_job_store),
+    storage: SqlStorage = Depends(get_user_storage),
 ) -> dict:
+    _check_billing(storage)
     if store.has_active_job():
         raise ApiError("conflict", "уже есть активный цикл", 409)
     params: dict = {}

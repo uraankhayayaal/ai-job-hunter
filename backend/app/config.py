@@ -77,6 +77,15 @@ class Settings(BaseSettings):
     # превышении цикл деградирует в детерминированный режим.
     llm_daily_token_limit: int = 0
 
+    # --- Биллинг (этап 9): тарифы trial/pro + платёжный шлюз ЮKassa.
+    # Цена Pro — плейсхолдер до решения ценообразования (product_plan.md §5.1);
+    # лимиты тарифов (1/10 резюме, 1 день) — в core/billing.py, не здесь.
+    pro_price_rub: int = 990
+    yookassa_shop_id: str = ""
+    yookassa_secret_key: str = ""
+    yookassa_base_url: str = "https://api.yookassa.ru/v3"
+    billing_return_url: str = "http://localhost:3000/billing"
+
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":
         if self.env == "prod":

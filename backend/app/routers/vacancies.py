@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, Query
 
 from backend.app.apply_service import perform_apply
@@ -14,6 +16,7 @@ from backend.app.errors import ApiError
 from backend.app.hh_gateway import build_source, load_process_config
 from backend.app.schemas.data import ApplyRequest, VacancyUpdate
 from backend.app.serializers import application_to_api, paginate, vacancy_to_api
+from core.billing import can_apply
 from core.models import DEFAULT_SOURCE
 from core.status import (
     TERMINAL_VACANCY_STATUSES,
@@ -126,6 +129,10 @@ def apply_to_vacancy(
     `manual=true` — ручной режим (отклик сделан на сайте, например habr/getmatch):
     source.apply не вызывается, только guard + фиксация в БД.
     """
+    # Биллинг (этап 9): отклик — только при активной подписке.
+    ok, reason = can_apply(storage.load_subscription(), datetime.now(UTC))
+    if not ok:
+        raise ApiError("billing_required", reason, 402)
     cfg = load_process_config()
     src = build_source(storage, settings, config=cfg, name=source)
     result = perform_apply(

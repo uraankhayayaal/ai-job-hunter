@@ -240,6 +240,24 @@ analytics_events = Table(
 )
 Index("ix_analytics_events_created_at", analytics_events.c.created_at)
 
+# --- Биллинг (этап 9): подписка пользователя (trial/pro). Лимиты по тарифу:
+# trial — 1 резюме, 1 день; pro — 10 резюме, безлимит. Цена — в SaaS-слое
+# (backend/app/config.py), ядро хранит только состояние подписки.
+subscription = Table(
+    "subscription", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("tier", String(16), nullable=False, server_default="trial"),
+    Column("trial_started_at", DateTime(timezone=True)),
+    Column("trial_ends_at", DateTime(timezone=True)),
+    Column("pro_started_at", DateTime(timezone=True)),
+    Column("pro_renews_at", DateTime(timezone=True)),
+    Column("status", String(16), nullable=False, server_default="active"),
+    Column("created_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now(), onupdate=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -257,4 +275,5 @@ __all__ = [
     "llm_usage",
     "user_settings",
     "analytics_events",
+    "subscription",
 ]

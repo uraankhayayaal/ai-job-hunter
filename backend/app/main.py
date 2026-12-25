@@ -19,6 +19,7 @@ from backend.app.routers import (
     analytics,
     applications,
     auth,
+    billing,
     cycles,
     dashboard,
     hh,
@@ -69,6 +70,7 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
     app.include_router(dashboard.router)
     app.include_router(jobs.router)
     app.include_router(settings.router)
+    app.include_router(billing.router)
     app.include_router(hh.router)
     app.include_router(analytics.router)
 

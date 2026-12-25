@@ -1,0 +1,117 @@
+"""REST API: биллинг — подписка (trial/pro), метринг, оплата (ЮKassa).
+
+GET  /billing/subscription — текущая подписка (+ бэкфилл trial, лимиты).
+GET  /billing/usage        — метринг использования (циклы, токены, отклики).
+POST /billing/subscribe    — создать платёж за Pro (redirect в ЮKassa).
+POST /billing/webhook      — публичный webhook ЮKassa (проверка X-Signature).
+"""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Request
+
+from backend.app.billing_service import activate_pro, ensure_trial_subscription, subscribe_pro
+from backend.app.config import Settings, get_settings
+from backend.app.db import get_engine
+from backend.app.deps import get_user_storage
+from backend.app.errors import ApiError
+from backend.app.yookassa import YooKassaClient, YooKassaError
+from core.billing import get_tier, subscription_active
+from core.storage.sql import SqlStorage
+from core.workspace import Workspace
+
+router = APIRouter(prefix="/billing", tags=["billing"])
+
+
+def get_yookassa(settings: Settings = Depends(get_settings)) -> Iterator[YooKassaClient]:
+    """Клиент ЮKassa на запрос (закрывается после). В тестах — override с mock."""
+    yk = YooKassaClient(
+        settings.yookassa_shop_id,
+        settings.yookassa_secret_key,
+        settings.yookassa_base_url,
+    )
+    try:
+        yield yk
+    finally:
+        yk.close()
+
+
+def _require_configured(yk: YooKassaClient) -> None:
+    if not yk.configured:
+        raise ApiError(
+            "billing_not_configured",
+            "платёжный шлюз не настроен (YOOKASSA_SHOP_ID / YOOKASSA_SECRET_KEY)",
+            503,
+        )
+
+
+def _subscription_view(storage: SqlStorage, now: datetime) -> dict:
+    sub = ensure_trial_subscription(storage, now)
+    limits = get_tier(sub.get("tier"))
+    return {
+        **sub,
+        "active": subscription_active(sub, now),
+        "max_resumes": limits.max_resumes,
+        "resume_count": storage.count_resumes(),
+    }
+
+
+@router.get("/subscription")
+def get_subscription(
+    storage: SqlStorage = Depends(get_user_storage),
+) -> dict:
+    now = datetime.now(UTC)
+    return _subscription_view(storage, now)
+
+
+@router.get("/usage")
+def get_usage(
+    storage: SqlStorage = Depends(get_user_storage),
+) -> dict:
+    now = datetime.now(UTC)
+    sub = ensure_trial_subscription(storage, now)
+    limits = get_tier(sub.get("tier"))
+    summary = storage.usage_summary()
+    summary["max_resumes"] = limits.max_resumes
+    summary["active"] = subscription_active(sub, now)
+    return summary
+
+
+@router.post("/subscribe")
+def subscribe(
+    storage: SqlStorage = Depends(get_user_storage),
+    yk: YooKassaClient = Depends(get_yookassa),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    _require_configured(yk)
+    try:
+        return subscribe_pro(storage, yk, settings)
+    except YooKassaError as e:
+        raise ApiError("billing_error", str(e), 502) from e
+
+
+@router.post("/webhook")
+async def webhook(
+    request: Request,
+    yk: YooKassaClient = Depends(get_yookassa),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    raw = await request.body()
+    signature = request.headers.get("X-Signature", "")
+    if not yk.verify_webhook(raw, signature):
+        raise ApiError("invalid_signature", "подпись webhook не совпадает", 400)
+    event = json.loads(raw.decode("utf-8"))
+    obj = event.get("object") or {}
+    if event.get("event") == "payment.succeeded" and obj.get("status") == "succeeded":
+        metadata = obj.get("metadata") or {}
+        user_id = metadata.get("user_id")
+        if user_id is not None:
+            storage = SqlStorage(
+                Workspace(user_id=int(user_id), db_url=settings.database_url),
+                engine=get_engine(),
+            )
+            activate_pro(storage)
+    return {"ok": True}

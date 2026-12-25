@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.db import get_session
+from backend.app.billing_service import ensure_trial_subscription
+from backend.app.config import get_settings
+from backend.app.db import get_engine, get_session
 from backend.app.deps import get_current_user
 from backend.app.errors import ApiError
 from backend.app.models import User
@@ -28,6 +30,8 @@ from backend.app.security import (
     hash_password,
     verify_password,
 )
+from core.storage.sql import SqlStorage
+from core.workspace import Workspace
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -56,6 +60,13 @@ def register(body: RegisterRequest, session: Session = Depends(get_session)) -> 
     # Явный коммит до выдачи токена: клиент сразу вызывает /auth/me с новым
     # токеном, а commit в teardown get_session может отстать от ответа (гонка).
     session.commit()
+    # Trial-подписка при регистрации (этап 9): ядро лимитов — core/billing.
+    # Тот же engine/БД, что и ORM-сессия; user уже закоммичен выше.
+    storage = SqlStorage(
+        Workspace(user_id=user.id, db_url=get_settings().database_url),
+        engine=get_engine(),
+    )
+    ensure_trial_subscription(storage)
     return _issue_tokens(user)
 
 
