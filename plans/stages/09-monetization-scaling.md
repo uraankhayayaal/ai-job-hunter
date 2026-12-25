@@ -13,6 +13,7 @@
 > Инкремент 9 (горизонтальные воркеры): готово — `RUNNER_MODE=process|celery` (config), общая логика исполнения `runner.py::execute_job` (in-process раннер + Celery-задача `tasks.py::run_job`), `celery_app.py` (broker=Redis), `events_bus.py` (NullBus/RedisEventBus, канал `job_events`, nudge-паттерн: Postgres — источник истины, pub/sub — только будит SSE; сбой шины → fallback в опрос БД), SSE-эндпоинт с шиной + fallback, `entrypoint.sh` (`CELERY_WORKER=1` → celery worker без alembic), compose-сервис `worker` (стартует после healthy api), `WORKER_CONCURRENCY`, `tests/test_worker.py` (14 тестов: execute_job, dispatch, eager-задача, шины, SSE), доки (`.env*.example`, `docs/architecture.md` §14, `docs/selfhost.md`)
 > Инкремент 10 (плагинная фреймворк): готово — реестр источников + версионирование контракта `JobSource` (`core/sources/registry.py`: `register_source`/`get_source`/`list_sources`/`get_registered`, `SOURCE_API_VERSION`/`SUPPORTED_API_VERSIONS`, `SourceVersionError`), саморегистрация встроенных адаптеров `@register_source` (hh/habr/getmatch/manual), `api_version` в `JobSource`, `core/sources/__init__.py` (re-export реестра + триггер саморегистрации), `tests/test_source_registry.py` (21 тест: саморегистрация, фабрика через реестр, discovery ±capabilities, сторонний адаптер, версионирование/неподдерживаемая версия, валидация), доки (`docs/adapters.md`, `docs/architecture.md` §15)
 > Инкремент 11 (152-ФЗ: согласие + удаление + локализация): готово — явное согласие при регистрации (`RegisterRequest.consent`, дефолт `True`, явный `false` → 422; фиксация `User.consent_at`/`consent_tos_version`, `Settings.tos_version`, миграция 0014), право на удаление (ст. 21) — `DELETE /auth/account` (204) + `backend/app/account_service.py` (каскад: 17 таблиц по `user_id` + `job_events` через `jobs`), фронтенд (чекбокс согласия на `/register`, Настройки → Аккаунт с подтверждением), локализация (ст. 18) — доки (`docs/architecture.md` §16, ToS §3), тесты (test_api_auth: consent + удаление)
+> Инкремент 12 (ценообразование): готово — закрыт вопрос §5.1 (решение `product_plan.md` §5.6): Pro **990 ₽/мес** (только месячная, без годовой), Trial бесплатно (1 резюме, 1 день, 100k токенов), при активации Pro +1M токенов, топ-апы 100k=290/500k=990/2m=3490 ₽; обновлены `config.py`/`.env.example` (убраны «плейсхолдеры до §5.1»), лендинг (реальные цены Pro вместо «Скоро»)
 
 ## Цель
 
@@ -27,7 +28,7 @@
 - [x] Топ-апы токенов: каталог пакетов, платёж, webhook `token_topup`, идемпотентность (инкремент 3)
 - [x] Биллинг: ЮKassa; подписка, чеки (подписка + платёж + webhook + фискальные чеки 54-ФЗ готовы)
 - [x] Метринг использования: циклы, LLM-токены, отклики; лимиты по тарифу
-- [ ] Ценообразование — закрыть открытый вопрос (`product_plan.md` §5.1)
+- [x] Ценообразование — закрыто (инкремент 12): решение `product_plan.md` §5.6 (Pro 990 ₽/мес, только месячная; Trial бесплатно; топ-апы 290/990/3490 ₽)
 
 ### 2. Open-core / self-hosted
 - [x] docker-compose для self-host: Postgres + API + web + browser pool (+ noVNC) — `docker-compose.yml` (postgres, redis, api, web, browser: Xvfb+noVNC+CDP)
@@ -50,8 +51,8 @@
 - [x] Реестр адаптеров, версионирование — `core/sources/registry.py` (реестр + `SOURCE_API_VERSION`/`SUPPORTED_API_VERSIONS`, саморегистрация `@register_source`, `get_source`/`list_sources`, `SourceVersionError`)
 
 ## Критерии приёмки
-- [ ] Пользователь может оформить подписку и оплатить; лимиты по тарифу работают
-- [ ] Self-host-установка с чистого сервера < 1 часа
+- [x] Пользователь может оформить подписку и оплатить; лимиты по тарифу работают — `tests/test_billing_api.py` (подписка `test_subscribe_creates_payment`, оплата через webhook `test_webhook_valid_signature_activates_pro`, enforcement `test_saas_limits_enforced_when_billing_enabled` + `test_start_job/apply/create_resume_billing_required`)
+- [ ] Self-host-установка с чистого сервера < 1 часа — доки готовы (`docs/selfhost.md`: установка + подготовка каталогов браузера для clean server); финальная проверка = ручной прогон на чистом сервере (не выполнено)
 - [x] Мониторинг: частота капч/ошибки пула видны (`/status`, `/monitoring/*`), алерты срабатывают (тесты AlertService)
 - [x] Восстановление из бэкапа проверено — `tests/test_backup.py::test_postgres_backup_restore_roundtrip` (dump → DROP DATABASE → restore → проверка строк)
 - [x] Горизонтальные воркеры: `RUNNER_MODE=celery` — джобы исполняет отдельный worker (очередь Redis), SSE получает события через pub/sub (nudge) с fallback в опрос БД, double-execution исключён (conditional UPDATE) — `tests/test_worker.py`

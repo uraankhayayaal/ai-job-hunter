@@ -57,6 +57,38 @@ Node.js 22+, аккаунт hh.ru.
 7. **Заполните `data/PROFILE.md`** — текущая работа, цели, ограничения,
    резюме (R1/R2), исключённые компании.
 
+### Подготовка каталогов браузера (clean server)
+
+browser-сервис работает от uid 1000 и bind-монтирует каталоги хоста. Перед
+первым `docker compose up` создайте каталог профиля Chromium и передайте его
+в uid 1000 (иначе контейнер не сможет писать в профиль):
+
+```bash
+mkdir -p ~/.pw-mcp-profile
+chown 1000:1000 ~/.pw-mcp-profile   # если ваш пользователь не uid 1000 — через sudo
+```
+
+Опционально (без них браузер поднимется, но x11vnc будет без пароля, а
+per-user sidecar-браузеры — отключены):
+
+```bash
+mkdir -p ~/.vnc && echo "vnc-pass" > ~/.vnc/passwd && chown 1000:1000 ~/.vnc/passwd
+mkdir -p ~/.hh-saas/sidecars && chown 1000:1000 ~/.hh-saas/sidecars
+```
+
+В `.env.dev` укажите абсолютные пути (в шаблоне по умолчанию `/home/ayaal/...` —
+замените на свой; `$HOME` в env-файле не раскрывается, нужен абсолютный путь):
+
+```
+BROWSER_PROFILE_DIR=/home/<user>/.pw-mcp-profile
+VNC_PASSWD_FILE=/home/<user>/.vnc/passwd
+SIDECAR_BASE_DIR=/home/<user>/.hh-saas/sidecars
+```
+
+Если ваш пользователь не uid 1000: либо создайте пользователя с uid 1000,
+либо поменяйте `user: "1000:1000"` (сервис `browser` в `docker-compose.yml`)
+на свой uid и передайте каталоги в этот uid.
+
 ## Быстрый старт
 
 - **Первый запуск:** «выполни `hh-init`».

@@ -184,19 +184,19 @@ export function Landing() {
       <section className="landing-section" id="pricing">
         <h2>Тарифы</h2>
         <p className="lead">
-          Начните бесплатно. Расширенные возможности — позже.
+          Начните бесплатно. Расширенные возможности — в Pro.
         </p>
         <div className="landing-pricing">
           <div className="landing-plan featured">
             <span className="name">Free</span>
             <div className="price">
-              0 ₽ <small>/ навсегда</small>
+              0 ₽ <small>/ 1 день</small>
             </div>
             <ul>
               <li>1 резюме (R1)</li>
+              <li>100 000 токенов LLM</li>
               <li>Недельный цикл поиска</li>
               <li>Умный триаж и топ-10</li>
-              <li>Базовая аналитика</li>
             </ul>
             <Link
               href="/register"
@@ -208,14 +208,22 @@ export function Landing() {
           </div>
           <div className="landing-plan">
             <span className="name">Pro</span>
-            <div className="price">Скоро</div>
+            <div className="price">
+              990 ₽ <small>/ мес</small>
+            </div>
             <ul>
-              <li>2 резюме (R1 + R2)</li>
-              <li>Приоритетная обработка</li>
-              <li>Расширенная аналитика</li>
+              <li>До 10 резюме</li>
+              <li>Безлимит циклов и откликов</li>
+              <li>1 000 000 токенов LLM + топ-апы</li>
               <li>Мульти-сурсность</li>
             </ul>
-            <span className="soon">Скоро — следите за новостями</span>
+            <Link
+              href="/register"
+              className="btn btn-primary btn-block"
+              onClick={(e) => cta(e, "/register")}
+            >
+              Перейти на Pro
+            </Link>
           </div>
         </div>
       </section>

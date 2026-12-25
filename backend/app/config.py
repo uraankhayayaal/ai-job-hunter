@@ -105,13 +105,13 @@ class Settings(BaseSettings):
     platform_llm_base_url: str = ""
     platform_llm_model: str = ""
     platform_llm_api_key: str = ""
-    # Разовые начисления токенов (плейсхолдеры до ценообразования,
-    # product_plan.md §5.1): trial — при регистрации, pro — при активации Pro.
+    # Разовые начисления токенов (решение по ценообразованию, product_plan.md §5.6):
+    # trial — при регистрации, pro — при активации Pro.
     trial_token_grant: int = 100_000
     pro_token_grant: int = 1_000_000
 
     # --- Биллинг (этап 9): тарифы trial/pro + платёжный шлюз ЮKassa.
-    # Цена Pro — плейсхолдер до решения ценообразования (product_plan.md §5.1);
+    # Цена Pro — решение по ценообразованию (product_plan.md §5.6);
     # лимиты тарифов (1/10 резюме, 1 день) — в core/billing.py, не здесь.
     # billing_enabled=false — режим self-host (open-core): платёжный шлюз не
     # используется, тарифные лимиты не применяются (владелец системы безлимитен),
@@ -123,8 +123,8 @@ class Settings(BaseSettings):
     yookassa_base_url: str = "https://api.yookassa.ru/v3"
     # URL возврата после оплаты (страница «Тариф и оплата» в ЛК).
     billing_return_url: str = "http://localhost:3000/lk/billing"
-    # Пакеты токенов LLM (топ-апы, этап 9 инкремент 3): цены — плейсхолдеры до
-    # ценообразования (product_plan.md §5.1). Переопределение из env — JSON-массив
+    # Пакеты токенов LLM (топ-апы, этап 9 инкремент 3): цены — решение по
+    # ценообразованию (product_plan.md §5.6). Переопределение из env — JSON-массив
     # [{"id": "...", "tokens": N, "price_rub": M}, ...] (TOKEN_PACKAGES).
     token_packages: list[TokenPackage] = Field(
         default_factory=lambda: [
