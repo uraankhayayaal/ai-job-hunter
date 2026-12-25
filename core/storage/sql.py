@@ -31,6 +31,7 @@ from core.sql_schema import (
     applications,
     cycles,
     llm_usage,
+    processed_payments,
     profile,
     resumes,
     resumes_history,
@@ -634,6 +635,32 @@ class SqlStorage(Storage):
                     .values(tokens=new)
                 )
         return self.load_token_balance()
+
+    # --- обработанные платежи (этап 9, инкремент 3): дедуп webhook ---
+    def is_payment_processed(self, payment_id: str) -> bool:
+        """Обработан ли платёж (по payment_id) — идемпотентность webhook."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(processed_payments.c.payment_id).where(
+                    processed_payments.c.payment_id == payment_id
+                )
+            ).scalar_one_or_none()
+        return row is not None
+
+    def mark_payment_processed(self, payment_id: str, purpose: str) -> None:
+        """Отметить платёж обработанным (no-op, если уже отмечен)."""
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(processed_payments.c.payment_id).where(
+                    processed_payments.c.payment_id == payment_id
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                conn.execute(
+                    insert(processed_payments).values(
+                        payment_id=payment_id, user_id=self.user_id, purpose=purpose
+                    )
+                )
 
     def count_resumes(self) -> int:
         """Число слотов резюме пользователя."""

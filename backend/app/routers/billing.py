@@ -1,9 +1,12 @@
-"""REST API: биллинг — подписка (trial/pro), метринг, оплата (ЮKassa).
+"""REST API: биллинг — подписка (trial/pro), метринг, оплата (ЮKassa), топ-апы.
 
-GET  /billing/subscription — текущая подписка (+ бэкфилл trial, лимиты).
+GET  /billing/subscription — текущая подписка (+ бэкфилл trial, лимиты, баланс).
 GET  /billing/usage        — метринг использования (циклы, токены, отклики).
+GET  /billing/packages     — каталог пакетов токенов (топ-апы).
 POST /billing/subscribe    — создать платёж за Pro (redirect в ЮKassa).
-POST /billing/webhook      — публичный webhook ЮKassa (проверка X-Signature).
+POST /billing/topup        — создать платёж за пакет токенов (redirect в ЮKassa).
+POST /billing/webhook      — публичный webhook ЮKassa (проверка X-Signature;
+                             идемпотентно по payment_id).
 """
 from __future__ import annotations
 
@@ -12,8 +15,14 @@ from collections.abc import Iterator
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
 
-from backend.app.billing_service import activate_pro, ensure_trial_subscription, subscribe_pro
+from backend.app.billing_service import (
+    ensure_trial_subscription,
+    handle_payment_succeeded,
+    subscribe_pro,
+    subscribe_tokens,
+)
 from backend.app.config import Settings, get_settings
 from backend.app.db import get_engine
 from backend.app.deps import get_user_storage
@@ -37,6 +46,12 @@ def get_yookassa(settings: Settings = Depends(get_settings)) -> Iterator[YooKass
         yield yk
     finally:
         yk.close()
+
+
+class TopupRequest(BaseModel):
+    """Запрос топ-апа: id пакета токенов (см. GET /billing/packages)."""
+
+    package_id: str
 
 
 def _require_configured(yk: YooKassaClient) -> None:
@@ -81,6 +96,12 @@ def get_usage(
     return summary
 
 
+@router.get("/packages")
+def list_packages(settings: Settings = Depends(get_settings)) -> dict:
+    """Каталог пакетов токенов (топ-апы): id, объём, цена."""
+    return {"packages": [pkg.model_dump() for pkg in settings.token_packages]}
+
+
 @router.post("/subscribe")
 def subscribe(
     storage: SqlStorage = Depends(get_user_storage),
@@ -90,6 +111,22 @@ def subscribe(
     _require_configured(yk)
     try:
         return subscribe_pro(storage, yk, settings)
+    except YooKassaError as e:
+        raise ApiError("billing_error", str(e), 502) from e
+
+
+@router.post("/topup")
+def topup(
+    body: TopupRequest,
+    storage: SqlStorage = Depends(get_user_storage),
+    yk: YooKassaClient = Depends(get_yookassa),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    _require_configured(yk)
+    try:
+        return subscribe_tokens(storage, yk, settings, body.package_id)
+    except ValueError as e:
+        raise ApiError("unknown_package", str(e), 400) from e
     except YooKassaError as e:
         raise ApiError("billing_error", str(e), 502) from e
 
@@ -114,5 +151,5 @@ async def webhook(
                 Workspace(user_id=int(user_id), db_url=settings.database_url),
                 engine=get_engine(),
             )
-            activate_pro(storage)
+            handle_payment_succeeded(storage, obj.get("id"), metadata)
     return {"ok": True}

@@ -1,8 +1,10 @@
-"""API-тесты биллинга: подписка, метринг, оплата (ЮKassa mock), webhook, enforcement.
+"""API-тесты биллинга: подписка, метринг, оплата (ЮKassa mock), топ-апы, webhook, enforcement.
 
 Требуют Postgres (POSTGRES_* из conftest); пропускаются, если БД недоступна.
-Схема (users + core-таблицы, включая subscription) создаётся в фикстуре через
-create_all. ЮKassa — httpx.MockTransport (инжектится через override get_yookassa).
+Схема (users + core-таблицы, включая subscription/processed_payments) создаётся
+в фикстуре через create_all. ЮKassa — httpx.MockTransport (инжектится через
+override get_yookassa). Webhook-тесты используют уникальные payment_id: дедуп
+processed_payments глобальный (БД живёт между тестами сессии).
 """
 from __future__ import annotations
 
@@ -106,6 +108,10 @@ def engine():
     Base.metadata.create_all(eng)
     core_metadata.create_all(eng)
     yield eng
+    # Дедуп webhook глобальный (по payment_id) и персистентный между прогонами:
+    # чистим, чтобы фиксированные payment_id тестов не блокировали повторный запуск.
+    with eng.begin() as conn:
+        conn.execute(text("DELETE FROM processed_payments"))
     eng.dispose()
 
 
@@ -174,6 +180,19 @@ def test_usage(client, engine):
     assert body["active"] is True
 
 
+# ------------------------------------------------------------------ packages
+def test_packages_list(client):
+    r = client.get("/billing/packages")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    pkgs = body["packages"]
+    assert len(pkgs) == len(get_settings().token_packages)
+    for p in pkgs:
+        assert set(p) == {"id", "tokens", "price_rub"}
+        assert p["tokens"] > 0
+        assert p["price_rub"] > 0
+
+
 # ------------------------------------------------------------------ token grants
 def test_trial_grants_tokens(client, engine):
     tokens, user_id = _register(client)
@@ -233,14 +252,59 @@ def test_subscribe_already_pro(client, engine):
     assert body["subscription"]["tier"] == PRO
 
 
+# ------------------------------------------------------------------ topup
+def test_topup_creates_payment(client, engine):
+    tokens, _ = _register(client)
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    pkg = get_settings().token_packages[0]
+    r = client.post("/billing/topup", json={"package_id": pkg.id}, headers=_auth_header(tokens))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["payment_id"] == "pay_mock_12345"
+    assert body["package_id"] == pkg.id
+    assert body["tokens"] == pkg.tokens
+    assert body["amount_rub"] == pkg.price_rub
+    assert body["status"] == "pending"
+    assert body["confirmation_url"] == "https://example.com/return"
+
+
+def test_topup_unknown_package(client, engine):
+    tokens, _ = _register(client)
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    r = client.post("/billing/topup", json={"package_id": "nope"}, headers=_auth_header(tokens))
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "unknown_package"
+
+
+def test_topup_not_configured(client, engine):
+    tokens, _ = _register(client)
+    app.dependency_overrides[get_yookassa] = _override_unconfigured_yk
+    pkg = get_settings().token_packages[0]
+    r = client.post("/billing/topup", json={"package_id": pkg.id}, headers=_auth_header(tokens))
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "billing_not_configured"
+
+
 # ------------------------------------------------------------------ webhook
-def _webhook_body(user_id: int) -> bytes:
+def _webhook_body(user_id: int, payment_id: str = "pay_mock_12345") -> bytes:
     payload = {
         "event": "payment.succeeded",
         "object": {
-            "id": "pay_mock_12345",
+            "id": payment_id,
             "status": "succeeded",
             "metadata": {"user_id": user_id, "purpose": "pro_subscription"},
+        },
+    }
+    return json.dumps(payload).encode("utf-8")
+
+
+def _topup_webhook_body(user_id: int, payment_id: str, tokens: object) -> bytes:
+    payload = {
+        "event": "payment.succeeded",
+        "object": {
+            "id": payment_id,
+            "status": "succeeded",
+            "metadata": {"user_id": user_id, "purpose": "token_topup", "tokens": tokens},
         },
     }
     return json.dumps(payload).encode("utf-8")
@@ -299,6 +363,68 @@ def test_webhook_non_succeeded_event_ignored(client, engine):
     # подписка не изменилась
     r2 = client.get("/billing/subscription", headers=_auth_header(tokens))
     assert r2.json()["tier"] == "trial"
+
+
+def test_webhook_topup_grants_tokens(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()
+    body = _topup_webhook_body(user_id, "pay_topup_1", "500000")  # строка, как в ЮKassa
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 200, r.text
+    assert st.load_token_balance() == before + 500000
+
+
+def test_webhook_topup_idempotent(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()
+    body = _topup_webhook_body(user_id, "pay_topup_2", 250000)
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    for _ in range(2):  # повторная доставка того же события
+        r = client.post(
+            "/billing/webhook",
+            content=body,
+            headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+        )
+        assert r.status_code == 200, r.text
+    assert st.load_token_balance() == before + 250000  # начислен один раз
+
+
+def test_webhook_pro_idempotent(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()
+    body = _webhook_body(user_id, payment_id="pay_pro_idem_1")
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    for _ in range(2):
+        r = client.post(
+            "/billing/webhook",
+            content=body,
+            headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+        )
+        assert r.status_code == 200, r.text
+    assert st.load_token_balance() == before + get_settings().pro_token_grant
+
+
+def test_webhook_topup_bad_tokens_ignored(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()
+    body = _topup_webhook_body(user_id, "pay_topup_3", "abc")
+    app.dependency_overrides[get_yookassa] = _override_mock_yk
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 200, r.text
+    assert st.load_token_balance() == before  # нечисловой объём — без начисления
 
 
 # ------------------------------------------------------------------ enforcement

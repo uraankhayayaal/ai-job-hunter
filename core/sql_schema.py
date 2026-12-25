@@ -269,6 +269,18 @@ token_balance = Table(
            server_default=func.now(), onupdate=func.now()),
 )
 
+# --- Биллинг (этап 9, инкремент 3): обработанные платежи ЮKassa. Webhook —
+# at-least-once (ретраи шлюза), дедуп по payment_id делает обработку
+# идемпотентной (pro-активация и топ-апы токенов не начисляются дважды).
+processed_payments = Table(
+    "processed_payments", core_metadata,
+    Column("payment_id", String(64), primary_key=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("purpose", String(32), nullable=False, server_default=""),
+    Column("processed_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -288,4 +300,5 @@ __all__ = [
     "analytics_events",
     "subscription",
     "token_balance",
+    "processed_payments",
 ]

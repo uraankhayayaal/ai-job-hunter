@@ -1,15 +1,17 @@
-"""Сервис биллинга: trial при регистрации, оплата Pro (ЮKassa), webhook.
+"""Сервис биллинга: trial при регистрации, оплата Pro (ЮKassa), топ-апы токенов, webhook.
 
 Ядро лимитов — core/billing.py; здесь только оркестрация: чтение/запись
 подписки (SqlStorage), создание платежа (YooKassaClient), активация Pro,
-начисление токенов LLM (trial/pro). Pro — одноразовая покупка (безлимит по
-времени), trial — 1 резюме / 1 день.
+начисление токенов LLM (trial/pro/топ-апы). Pro — одноразовая покупка
+(безлимит по времени), trial — 1 резюме / 1 день. Обработка webhook
+идемпотентна по payment_id (processed_payments): ретраи шлюза не дублируют
+начисления.
 """
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from backend.app.config import Settings, get_settings
+from backend.app.config import Settings, TokenPackage, get_settings
 from backend.app.yookassa import YooKassaClient
 from core.billing import PRO, TRIAL, compute_trial_end
 from core.storage.sql import SqlStorage
@@ -102,3 +104,85 @@ def activate_pro(
     if not was_pro:
         storage.add_tokens(settings.pro_token_grant)
     return storage.load_subscription() or {}
+
+
+# --- топ-апы токенов (этап 9, инкремент 3) ---
+def find_package(settings: Settings, package_id: str) -> TokenPackage | None:
+    """Пакет токенов по id (None, если не найден)."""
+    for pkg in settings.token_packages:
+        if pkg.id == package_id:
+            return pkg
+    return None
+
+
+def subscribe_tokens(
+    storage: SqlStorage,
+    yk: YooKassaClient,
+    settings: Settings,
+    package_id: str,
+) -> dict:
+    """Создать платёж за пакет токенов (топ-ап). Возвращает payment_id + confirmation_url.
+
+    Неизвестный пакет → ValueError (роутер отдаёт 400 unknown_package).
+    """
+    pkg = find_package(settings, package_id)
+    if pkg is None:
+        raise ValueError(f"неизвестный пакет токенов: {package_id}")
+    payment = yk.create_payment(
+        amount_rub=pkg.price_rub,
+        description=f"JobHunter — токены LLM ({pkg.id})",
+        metadata={
+            "user_id": storage.user_id,
+            "purpose": "token_topup",
+            "package_id": pkg.id,
+            "tokens": pkg.tokens,
+        },
+        return_url=settings.billing_return_url,
+    )
+    confirmation = payment.get("confirmation") or {}
+    return {
+        "payment_id": payment.get("id"),
+        "package_id": pkg.id,
+        "tokens": pkg.tokens,
+        "amount_rub": pkg.price_rub,
+        "status": payment.get("status"),
+        "confirmation_url": confirmation.get("return_url"),
+    }
+
+
+def handle_payment_succeeded(
+    storage: SqlStorage,
+    payment_id: str | None,
+    metadata: dict,
+    now: datetime | None = None,
+    settings: Settings | None = None,
+) -> dict:
+    """Обработать успешный платёж (webhook): идемпотентно по payment_id.
+
+    pro_subscription → activate_pro; token_topup → add_tokens (объём из
+    metadata платежа). Повторная доставка того же события не начисляет
+    повторно (дедуп processed_payments). Значения metadata ЮKassa приходят
+    строками — приводим к int defensively.
+    """
+    settings = settings or get_settings()
+    if payment_id and storage.is_payment_processed(payment_id):
+        return {"skipped": True, "reason": "already_processed"}
+    purpose = metadata.get("purpose")
+    if purpose == "pro_subscription":
+        activate_pro(storage, now=now, settings=settings)
+    elif purpose == "token_topup":
+        raw_tokens = metadata.get("tokens")
+        if isinstance(raw_tokens, int):
+            tokens = raw_tokens
+        elif isinstance(raw_tokens, str):
+            try:
+                tokens = int(raw_tokens)
+            except ValueError:
+                tokens = 0
+        else:
+            tokens = 0
+        if tokens > 0:
+            storage.add_tokens(tokens)
+    if payment_id:
+        storage.mark_payment_processed(payment_id, str(purpose or ""))
+    return {"skipped": False, "purpose": purpose}

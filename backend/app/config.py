@@ -6,8 +6,16 @@ Fail-fast: при старте нет обязательной переменн�
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class TokenPackage(BaseModel):
+    """Пакет токенов LLM (топ-ап): id, объём токенов, цена в рублях."""
+
+    id: str
+    tokens: int
+    price_rub: int
 
 
 class Settings(BaseSettings):
@@ -99,6 +107,16 @@ class Settings(BaseSettings):
     yookassa_secret_key: str = ""
     yookassa_base_url: str = "https://api.yookassa.ru/v3"
     billing_return_url: str = "http://localhost:3000/billing"
+    # Пакеты токенов LLM (топ-апы, этап 9 инкремент 3): цены — плейсхолдеры до
+    # ценообразования (product_plan.md §5.1). Переопределение из env — JSON-массив
+    # [{"id": "...", "tokens": N, "price_rub": M}, ...] (TOKEN_PACKAGES).
+    token_packages: list[TokenPackage] = Field(
+        default_factory=lambda: [
+            TokenPackage(id="100k", tokens=100_000, price_rub=290),
+            TokenPackage(id="500k", tokens=500_000, price_rub=990),
+            TokenPackage(id="2m", tokens=2_000_000, price_rub=3_490),
+        ]
+    )
 
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":
