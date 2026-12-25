@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
+from backend.app.alerting import notify_relogin
 from backend.app.boost_service import perform_boost
 from backend.app.config import Settings, get_settings
 from backend.app.deps import get_user_storage
@@ -12,6 +13,7 @@ from backend.app.errors import ApiError
 from backend.app.hh_gateway import build_source, load_process_config
 from backend.app.limits import enforce_can_create_resume
 from backend.app.schemas.data import ResumeHistoryEntry, ResumeUpdate
+from core.models import DEFAULT_SOURCE
 from core.storage.sql import SqlStorage
 
 router = APIRouter(prefix="/resumes", tags=["resumes"])
@@ -87,6 +89,7 @@ def append_resume_history(
 @router.post("/{slot}/boost")
 def boost_resume(
     slot: str,
+    request: Request,
     storage: SqlStorage = Depends(get_user_storage),
     settings: Settings = Depends(get_settings),
 ) -> dict:
@@ -110,6 +113,13 @@ def boost_resume(
         )
     if st == "needs_captcha":
         raise ApiError("needs_captcha", "капча на hh.ru — решите через VNC и повторите", 424)
+    if st == "needs_relogin":
+        notify_relogin(request, DEFAULT_SOURCE)
+        raise ApiError(
+            "needs_relogin",
+            "сессия hh.ru истекла — войдите заново (ЛК → hh.ru) и повторите",
+            424,
+        )
     if st == "unsupported":
         raise ApiError(
             "source_unsupported",

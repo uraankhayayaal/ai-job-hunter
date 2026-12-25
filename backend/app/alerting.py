@@ -13,11 +13,18 @@ import smtplib
 import time
 from collections.abc import Callable
 from email.message import EmailMessage
+from typing import Any
 
 import httpx
 
 from backend.app.config import Settings
-from core.metrics import EVENT_CAPTCHA, EVENT_SOURCE_ERROR, MetricsStore
+from core.metrics import (
+    EVENT_CAPTCHA,
+    EVENT_RAM_PRESSURE,
+    EVENT_RELOGIN,
+    EVENT_SOURCE_ERROR,
+    MetricsStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +77,47 @@ class AlertService:
             logger.exception("не удалось записать событие alert_sent")
         return True
 
+    def maybe_alert_ram(self, usage_percent: float) -> bool:
+        """Алерт по RAM (gauge, не счётчик событий; этап 4/9).
+
+        Срабатывает, когда занятая память превышает порог
+        (alert_ram_percent, 0 = выключено). Кулдаун общий (ключ
+        ram_pressure) — повторный алерт не чаще alert_cooldown_minutes.
+        Событие ram_pressure пишется только при фактической отправке
+        (без спама system_events при каждом опросе /monitoring/status).
+        """
+        if not self._settings.alerts_enabled:
+            return False
+        threshold = self._settings.alert_ram_percent
+        if threshold <= 0 or usage_percent < threshold:
+            return False
+        key = f"{EVENT_RAM_PRESSURE}:-"
+        now = self._now()
+        last = self._last_alert.get(key, 0.0)
+        if now - last < self._settings.alert_cooldown_minutes * 60:
+            return False
+        self._last_alert[key] = now
+        self._dispatch(
+            f"[JobHunter] RAM: занято {usage_percent:.0f}% памяти "
+            f"(порог {threshold}%) — пул браузеров под давлением"
+        )
+        try:
+            self._metrics.record(
+                EVENT_RAM_PRESSURE,
+                source=None,
+                detail={"usage_percent": usage_percent, "threshold": threshold},
+            )
+        except Exception:  # noqa: BLE001 — запись события не критична
+            logger.exception("не удалось записать событие ram_pressure")
+        return True
+
     def _threshold_for(self, event_type: str) -> int | None:
         if event_type == EVENT_CAPTCHA:
             return self._settings.alert_captcha_threshold
         if event_type == EVENT_SOURCE_ERROR:
             return self._settings.alert_source_error_threshold
+        if event_type == EVENT_RELOGIN:
+            return self._settings.alert_relogin_threshold
         return None
 
     def _format(self, event_type: str, source: str | None, count: int) -> str:
@@ -84,6 +127,11 @@ class AlertService:
             desc = f"капч: {count} за {window} мин"
         elif event_type == EVENT_SOURCE_ERROR:
             desc = f"ошибок источника: {count} за {window} мин"
+        elif event_type == EVENT_RELOGIN:
+            desc = (
+                f"сессия hh.ru истекла, требуется повторный логин: "
+                f"{count} за {window} мин"
+            )
         else:
             desc = f"событий «{event_type}»: {count} за {window} мин"
         return f"[JobHunter] {src}: {desc}"
@@ -94,6 +142,30 @@ class AlertService:
                 sender(text)
             except Exception:  # noqa: BLE001 — сбой канала не роняет остальные
                 logger.exception("сбой отправки алерта")
+
+
+def notify_relogin(request: Any, source_name: str) -> None:
+    """Событие relogin_required + алерт (сессия hh.ru истекла, этап 4).
+
+    Вызывается роутерами при ReloginRequiredError из мутаций (apply/boost).
+    Запись события и алерт — best-effort: сбой не ломает ответ API.
+    AlertService берётся из app.state (персистентный кулдаун).
+    """
+    try:
+        from backend.app.db import get_engine
+        from core.metrics import MetricsStore
+
+        MetricsStore(get_engine()).record(
+            EVENT_RELOGIN, source=source_name, detail={"reason": "session_expired"}
+        )
+    except Exception:  # noqa: BLE001 — запись события не критична
+        logger.exception("не удалось записать событие relogin_required")
+    alerts = getattr(request.app.state, "alerts", None)
+    if alerts is not None:
+        try:
+            alerts.maybe_alert(EVENT_RELOGIN, source=source_name)
+        except Exception:  # noqa: BLE001 — алерт не критичен
+            logger.exception("не удалось отправить алерт relogin_required")
 
 
 def build_senders(settings: Settings) -> list[Sender]:
@@ -148,4 +220,4 @@ def _smtp_send(smtp: smtplib.SMTP, settings: Settings, msg: EmailMessage) -> Non
     smtp.send_message(msg)
 
 
-__all__ = ["AlertService", "Sender", "build_senders"]
+__all__ = ["AlertService", "Sender", "build_senders", "notify_relogin"]

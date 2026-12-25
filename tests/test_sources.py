@@ -4,6 +4,7 @@ get_source, HHSource (search NAPI/seed, fetch_details SSR, resume_*, CDP-оши�
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -21,6 +22,13 @@ from core.sources import (
     SourceError,
     SourceNotSupported,
     get_source,
+)
+from core.sources.base import ReloginRequiredError
+from core.sources.hh import (
+    JS_CAPTCHA,
+    JS_CLICK_APPLY,
+    JS_LOGIN_STATE,
+    JS_WAIT_APPLY_BTN,
 )
 
 CFG = {
@@ -463,6 +471,99 @@ def test_hh_apply_empty_id():
     src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
     with pytest.raises(SourceError):
         src.apply("", "R1")
+
+
+# --- HHSource: check_session + ReloginRequiredError (fake page) -------------------
+
+class _FakePage:
+    """Фейковая Playwright-страница: goto + evaluate по точным JS-сниппетам."""
+
+    def __init__(self, login_state: dict | None = None, eval_map: dict | None = None) -> None:
+        self._login_state = login_state or {"login": False, "url": "", "captcha": False}
+        self._eval_map = dict(eval_map or {})
+        self.url = "about:blank"
+        self.gone_to: list[str] = []
+
+    async def goto(self, url: str, **kw) -> None:
+        self.gone_to.append(url)
+        self.url = url
+
+    async def wait_for_function(self, fn, **kw):
+        return None
+
+    async def wait_for_timeout(self, ms) -> None:
+        return None
+
+    async def evaluate(self, js, *args):
+        if js == JS_LOGIN_STATE:
+            return self._login_state
+        if js in self._eval_map:
+            return self._eval_map[js]
+        return None
+
+
+def _hh_with_page(login_state: dict, eval_map: dict | None = None) -> tuple[HHSource, _FakePage]:
+    src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
+    page = _FakePage(login_state=login_state, eval_map=eval_map)
+    src._cdp_page = lambda action: asyncio.run(action(page))
+    return src, page
+
+
+def test_hh_check_session_logged_in():
+    src, page = _hh_with_page(
+        {"login": False, "url": "https://hh.ru/applicant/negotiations", "captcha": False}
+    )
+    result = src.check_session()
+    assert result["logged_in"] is True
+    assert result["captcha"] is False
+    assert result["source"] == "hh"
+    assert page.gone_to == ["https://hh.ru/applicant/negotiations"]
+
+
+def test_hh_check_session_expired():
+    src, _ = _hh_with_page(
+        {"login": True, "url": "https://passport.hh.ru/login", "captcha": False}
+    )
+    result = src.check_session()
+    assert result["logged_in"] is False
+    assert result["url"] == "https://passport.hh.ru/login"
+    assert result["captcha"] is False
+
+
+def test_hh_check_session_captcha_not_blocking():
+    src, _ = _hh_with_page(
+        {"login": False, "url": "https://hh.ru/applicant/negotiations", "captcha": True}
+    )
+    result = src.check_session()
+    assert result["logged_in"] is True  # капча не блокирует пробник
+    assert result["captcha"] is True
+
+
+def test_hh_apply_relogin_required():
+    src, _ = _hh_with_page(
+        {"login": True, "url": "https://passport.hh.ru/login", "captcha": False},
+        eval_map={JS_CAPTCHA: False, JS_WAIT_APPLY_BTN: True, JS_CLICK_APPLY: True},
+    )
+    with pytest.raises(ReloginRequiredError):
+        src.apply("140981043", "R1", letter="привет")
+
+
+def test_hh_boost_relogin_required():
+    src, _ = _hh_with_page({"login": True, "url": "https://passport.hh.ru/login"})
+    with pytest.raises(ReloginRequiredError):
+        src.boost(["R1"])
+
+
+def test_hh_sync_statuses_relogin_required():
+    src, _ = _hh_with_page({"login": True, "url": "https://passport.hh.ru/login"})
+    with pytest.raises(ReloginRequiredError):
+        src.sync_statuses()
+
+
+def test_hh_chats_relogin_required():
+    src, _ = _hh_with_page({"login": True, "url": "https://passport.hh.ru/login"})
+    with pytest.raises(ReloginRequiredError):
+        src.chats(["1"])
 
 
 # --- HabrSource -------------------------------------------------------------------

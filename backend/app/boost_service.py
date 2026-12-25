@@ -15,7 +15,12 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from core.sources.base import CaptchaError, SourceError, SourceNotSupported
+from core.sources.base import (
+    CaptchaError,
+    ReloginRequiredError,
+    SourceError,
+    SourceNotSupported,
+)
 from core.storage.sql import SqlStorage
 
 
@@ -41,7 +46,8 @@ def perform_boost(
 ) -> dict:
     """Ядро поднятия резюме. Возвращает результат (dict), не бросает исключений.
 
-    status: boosted | cooldown | needs_captcha | unsupported | not_found | error.
+    status: boosted | cooldown | needs_captcha | needs_relogin | unsupported
+    | not_found | error.
     """
     slot = (slot or "").strip().upper()
     if slot not in ("R1", "R2"):
@@ -80,6 +86,15 @@ def perform_boost(
         return {
             "status": "needs_captcha",
             "stage": "captcha",
+            "error": str(exc),
+            "errors": [str(exc)],
+        }
+    except ReloginRequiredError as exc:
+        # Сессия hh.ru истекла (до SourceError — подкласс): поднятие не
+        # выполняется, пользователю — повторный логин (уведомление в ЛК).
+        return {
+            "status": "needs_relogin",
+            "stage": "relogin",
             "error": str(exc),
             "errors": [str(exc)],
         }

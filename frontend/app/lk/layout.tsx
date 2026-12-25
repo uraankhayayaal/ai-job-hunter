@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth";
+import { HHSessionBanner } from "@/components/hh-session-banner";
 import { Loading } from "@/components/ui";
 
 const NAV = [
@@ -56,7 +57,10 @@ export default function LkLayout({ children }: { children: ReactNode }) {
           </button>
         </div>
       </aside>
-      <main className="lk-content">{children}</main>
+      <main className="lk-content">
+        <HHSessionBanner />
+        {children}
+      </main>
     </div>
   );
 }

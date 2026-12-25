@@ -22,6 +22,10 @@ EVENT_SOURCE_ERROR = "source_error"
 EVENT_JOB_DONE = "job_done"
 EVENT_JOB_FAILED = "job_failed"
 EVENT_ALERT_SENT = "alert_sent"
+# Сессия hh.ru истекла — требуется повторный логин (уведомление в ЛК, этап 4).
+EVENT_RELOGIN = "relogin_required"
+# Давление по RAM (проценты выше порога) — алерт пула браузеров (этап 4/9).
+EVENT_RAM_PRESSURE = "ram_pressure"
 
 # Префиксы error-сообщений источников → каноническое имя (для атрибуции
 # top-level исключений, когда источник не передан явно).

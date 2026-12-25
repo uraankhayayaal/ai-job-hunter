@@ -14,6 +14,7 @@ from sqlalchemy import create_engine, text
 
 from backend.app.main import app
 from backend.app.models import Base
+from backend.app.routers.monitoring import read_memory_info
 from core.metrics import EVENT_CAPTCHA, EVENT_JOB_DONE, MetricsStore
 from core.sql_schema import core_metadata
 
@@ -83,6 +84,53 @@ def test_status_reflects_settings(client):
     r = client.get("/monitoring/status")
     assert r.status_code == 200
     assert r.json()["alerts_enabled"] is get_settings().alerts_enabled
+
+
+def test_status_memory_block(client):
+    # блок memory (этап 4/9): total/available/used_percent
+    r = client.get("/monitoring/status")
+    assert r.status_code == 200
+    mem = r.json()["memory"]
+    assert "total_kb" in mem
+    assert "available_kb" in mem
+    assert "used_percent" in mem
+    assert 0.0 <= mem["used_percent"] <= 100.0
+
+
+# ------------------------------------------------------------------ read_memory_info
+def test_read_memory_info_with_memavailable(tmp_path):
+    p = tmp_path / "meminfo"
+    p.write_text(
+        "MemTotal:       8000000 kB\n"
+        "MemFree:         1000000 kB\n"
+        "MemAvailable:    3000000 kB\n"
+        "Buffers:          500000 kB\n",
+        encoding="utf-8",
+    )
+    mem = read_memory_info(str(p))
+    assert mem["total_kb"] == 8_000_000.0
+    # MemAvailable приоритетнее фолбэка
+    assert mem["available_kb"] == 3_000_000.0
+    assert mem["used_percent"] == round((8_000_000 - 3_000_000) / 8_000_000 * 100, 1)
+
+
+def test_read_memory_info_fallback_without_memavailable(tmp_path):
+    p = tmp_path / "meminfo"
+    p.write_text(
+        "MemTotal:       8000000 kB\n"
+        "MemFree:         1000000 kB\n"
+        "Buffers:          500000 kB\n"
+        "Cached:           700000 kB\n",
+        encoding="utf-8",
+    )
+    mem = read_memory_info(str(p))
+    # фолбэк: MemFree+Buffers+Cached
+    assert mem["available_kb"] == 2_200_000.0
+
+
+def test_read_memory_info_missing_file(tmp_path):
+    mem = read_memory_info(str(tmp_path / "nope"))
+    assert mem == {"total_kb": 0.0, "available_kb": 0.0, "used_percent": 0.0}
 
 
 # ------------------------------------------------------------------ /metrics

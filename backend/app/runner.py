@@ -29,11 +29,12 @@ from core.metrics import (
     EVENT_CAPTCHA,
     EVENT_JOB_DONE,
     EVENT_JOB_FAILED,
+    EVENT_RELOGIN,
     EVENT_SOURCE_ERROR,
     MetricsStore,
     source_from_error,
 )
-from core.sources.base import CaptchaError, SourceError
+from core.sources.base import CaptchaError, ReloginRequiredError, SourceError
 from core.sql_schema import jobs
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,18 @@ def execute_job(
         if store is not None:
             store.finish(job_id, "needs_captcha", error=str(exc))
             _nudge()
+    except ReloginRequiredError as exc:
+        # Сессия hh.ru истекла (до SourceError — подкласс): событие + алерт,
+        # джоб — failed (цикл мутаций не выполняет, фолбэк — повторный логин).
+        logger.warning("джоб %s: сессия hh.ru истекла: %s", job_id, exc)
+        _record(
+            EVENT_RELOGIN,
+            source=source_from_error(str(exc)),
+            user_id=user_id,
+            detail={"error": str(exc)},
+        )
+        if store is not None:
+            _fail(store, str(exc))
     except SourceError as exc:
         logger.error("джоб %s: ошибка источника: %s", job_id, exc)
         _record(

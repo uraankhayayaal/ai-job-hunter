@@ -28,6 +28,7 @@ from core.sources.base import (
     DEFAULT_SOURCE,
     CaptchaError,
     JobSource,
+    ReloginRequiredError,
     SourceError,
     SourceNotSupported,
 )
@@ -452,6 +453,17 @@ JS_CHAT_EXTRACT = r"""() => {
 WAIT_VACANCY_READY = r"() => /Ключевые навыки|Задайте вопрос работодателю/.test(document.body.innerText || '')"
 WAIT_CHAT_READY = r"() => !!document.querySelector('#chatik_messages_content') || /подтвердите, что вы не робот/.test(document.body.innerText || '')"
 JS_CAPTCHA = r"() => /подтвердите, что вы не робот|капча/i.test(document.body.innerText || '')"
+# Состояние сессии hh.ru (пробник check_session + детект в мутациях): без
+# сессии auth-required страницы редиректят на логин (passport/login/auth);
+# фолбэк — форма входа (поле пароля + текст «Войти/Логин»).
+JS_LOGIN_STATE = r"""() => {
+  const url = location.href;
+  const T = document.body ? (document.body.innerText || '') : '';
+  const loginUrl = /passport\.hh\.ru|\/login|\/auth\?|signin/i.test(url);
+  const loginForm = !!document.querySelector('input[type="password"]') && /войти|логин/i.test(T);
+  const captcha = /подтвердите, что вы не робот|капча/i.test(T);
+  return { url, login: loginUrl || loginForm, captcha };
+}"""
 WAIT_APPLY_FLOW = r"""() => {
   const v = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const dlg = [...document.querySelectorAll(
@@ -893,6 +905,36 @@ class HHSource(JobSource):
         finally:
             await pw.stop()
 
+    # -- сессия hh.ru (пробник + детект истечения) ---------------------------
+
+    async def _is_login_page(self, page: Any) -> bool:
+        """True — страница редиректнула на логин (сессия истекла)."""
+        state = await page.evaluate(JS_LOGIN_STATE)
+        return bool(state.get("login"))
+
+    def check_session(self) -> dict[str, Any]:
+        """Пробник сессии hh.ru (уведомление о повторном логине в ЛК, этап 4).
+
+        Открывает auth-required страницу (лента переговоров) и детектит
+        редирект на логин. Возвращает
+        {"logged_in": bool, "url": str, "captcha": bool, "source": "hh"}.
+        Капча не блокирует пробник (captcha=True, logged_in по редиректу).
+        """
+
+        async def action(page: Any) -> dict[str, Any]:
+            url = f"{self._web_base}/applicant/negotiations"
+            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            state = await page.evaluate(JS_LOGIN_STATE)
+            return {
+                "logged_in": not state.get("login"),
+                "url": state.get("url", ""),
+                "captcha": bool(state.get("captcha")),
+            }
+
+        data = self._cdp_page(action)
+        data["source"] = DEFAULT_SOURCE
+        return data
+
     def apply(
         self,
         vacancy_id: str,
@@ -932,6 +974,10 @@ class HHSource(JobSource):
         if not await page.evaluate(JS_CLICK_APPLY):
             return {"ok": False, "error": "не удалось нажать «Откликнуться»", "stage": "vacancy"}
         await page.wait_for_timeout(1500)
+        if await self._is_login_page(page):
+            raise ReloginRequiredError(
+                f"hh.ru: сессия истекла, требуется повторный логин ({page.url})"
+            )
         if "/applicant/vacancy_response" in page.url:
             return await self._apply_page_flow(page, title, letter, income, prefs)
         return await self._apply_modal_flow(page, title, letter)
@@ -1037,6 +1083,10 @@ class HHSource(JobSource):
         async def action(page: Any) -> dict[str, Any]:
             url = f"{self._web_base}/applicant/negotiations"
             await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            if await self._is_login_page(page):
+                raise ReloginRequiredError(
+                    f"hh.ru: сессия истекла, требуется повторный логин ({page.url})"
+                )
             try:
                 await page.wait_for_function(WAIT_NEGOTIATIONS_READY, timeout=30000)
             except Exception:
@@ -1069,6 +1119,10 @@ class HHSource(JobSource):
                     await page.wait_for_timeout(int(self._rng.uniform(*DELAY_RANGE) * 1000))
                 url = f"{self._web_base}/resume/{h}"
                 await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                if await self._is_login_page(page):
+                    raise ReloginRequiredError(
+                        f"hh.ru: сессия истекла, требуется повторный логин ({page.url})"
+                    )
                 scan = await page.evaluate(JS_BOOST_SCAN)
                 if scan.get("captcha"):
                     out[slot] = {"ok": False, "captcha": True}
@@ -1119,6 +1173,10 @@ class HHSource(JobSource):
             for cid in ids:
                 url = f"{self._web_base}/chat/{cid}?hhtmFrom=chat"
                 await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                if await self._is_login_page(page):
+                    raise ReloginRequiredError(
+                        f"hh.ru: сессия истекла, требуется повторный логин ({page.url})"
+                    )
                 try:
                     await page.wait_for_function(WAIT_CHAT_READY, timeout=30000)
                 except Exception:

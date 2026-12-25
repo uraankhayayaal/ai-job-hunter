@@ -352,6 +352,16 @@ export interface SidecarSyncResult {
   hh_session: string | null;
 }
 
+/** null — проверка невозможна (нет браузера/CDP); false — сессия истекла. */
+export interface HHSessionStatus {
+  logged_in: boolean | null;
+  url: string;
+  captcha: boolean;
+  mode: string;
+  error?: string;
+  checked_at: string;
+}
+
 // ------------------------------------------------------------- billing
 export interface BillingSubscription {
   tier: "trial" | "pro";
@@ -420,10 +430,17 @@ export interface MonitoringBrowserStatus {
   pool?: MonitoringPoolStats;
 }
 
+export interface MonitoringMemory {
+  total_kb: number;
+  available_kb: number;
+  used_percent: number;
+}
+
 export interface MonitoringStatus {
   status: "ok" | "degraded";
   database: boolean;
   browser: MonitoringBrowserStatus;
+  memory: MonitoringMemory;
   alerts_enabled: boolean;
   uptime_s: number;
   checked_at: string;

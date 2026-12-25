@@ -32,6 +32,7 @@ const status: MonitoringStatus = {
     pool_enabled: true,
     pool: { active: 2, users: [1, 2], evicted_total: 1, errors_total: 3 },
   },
+  memory: { total_kb: 8_000_000, available_kb: 2_000_000, used_percent: 75 },
   alerts_enabled: true,
   uptime_s: 3600,
   checked_at: "2026-12-25T10:00:00Z",

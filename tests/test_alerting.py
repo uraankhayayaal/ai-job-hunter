@@ -7,6 +7,7 @@ sender и управляемое время (now_fn). Требуют Postgres (M
 from __future__ import annotations
 
 import os
+import types
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -16,6 +17,8 @@ from backend.app.config import Settings
 from core.metrics import (
     EVENT_CAPTCHA,
     EVENT_JOB_DONE,
+    EVENT_RAM_PRESSURE,
+    EVENT_RELOGIN,
     EVENT_SOURCE_ERROR,
     MetricsStore,
 )
@@ -176,6 +179,103 @@ def test_alert_records_alert_sent_event(engine):
     assert svc.maybe_alert(EVENT_CAPTCHA, "hh") is True
     # отправленный алерт фиксируется событием alert_sent
     assert metrics.count_in_window("alert_sent", "hh", window_minutes=60) == 1
+
+
+# ------------------------------------------------------------------ RAM-алерты (этап 4/9)
+def test_ram_below_threshold_no_alert(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, _ = _service(engine, senders=[sent.append], clock=clock, alert_ram_percent=85)
+    assert svc.maybe_alert_ram(50.0) is False
+    assert sent == []
+
+
+def test_ram_above_threshold_triggers_alert(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, metrics = _service(engine, senders=[sent.append], clock=clock, alert_ram_percent=85)
+    assert svc.maybe_alert_ram(90.0) is True
+    assert len(sent) == 1
+    assert "RAM" in sent[0]
+    # событие пишется только при фактической отправке
+    assert metrics.count_in_window(EVENT_RAM_PRESSURE, None, window_minutes=60) == 1
+
+
+def test_ram_disabled_when_zero(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, _ = _service(engine, senders=[sent.append], clock=clock, alert_ram_percent=0)
+    assert svc.maybe_alert_ram(99.0) is False
+    assert sent == []
+
+
+def test_ram_cooldown_suppresses_repeat(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, _ = _service(engine, senders=[sent.append], clock=clock, alert_ram_percent=85)
+    assert svc.maybe_alert_ram(90.0) is True
+    clock.advance(60)  # 1 мин < кулдаун 30 мин
+    assert svc.maybe_alert_ram(95.0) is False
+    assert len(sent) == 1
+    clock.advance(30 * 60)
+    assert svc.maybe_alert_ram(95.0) is True
+    assert len(sent) == 2
+
+
+# ------------------------------------------------------------------ relogin-алерты (этап 4)
+def test_relogin_threshold_triggers_alert(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, metrics = _service(engine, senders=[sent.append], clock=clock, alert_relogin_threshold=1)
+    metrics.record(EVENT_RELOGIN, source="hh")
+    assert svc.maybe_alert(EVENT_RELOGIN, "hh") is True
+    assert "логин" in sent[0]
+    assert "hh" in sent[0]
+
+
+def test_relogin_cooldown_suppresses_repeat(engine):
+    sent: list[str] = []
+    clock = _Clock()
+    svc, metrics = _service(engine, senders=[sent.append], clock=clock, alert_relogin_threshold=1)
+    metrics.record(EVENT_RELOGIN, source="hh")
+    assert svc.maybe_alert(EVENT_RELOGIN, "hh") is True
+    clock.advance(60)  # в пределах кулдауна — повтор не шлится
+    assert svc.maybe_alert(EVENT_RELOGIN, "hh") is False
+    assert len(sent) == 1
+
+
+# ------------------------------------------------------------------ notify_relogin (хелпер)
+def _fake_request(alerts) -> types.SimpleNamespace:
+    """Фейковый Request: notify_relogin читает request.app.state.alerts."""
+    return types.SimpleNamespace(
+        app=types.SimpleNamespace(state=types.SimpleNamespace(alerts=alerts))
+    )
+
+
+def test_notify_relogin_records_event_and_alerts(engine, monkeypatch):
+    from backend.app.alerting import notify_relogin
+
+    sent: list[str] = []
+    clock = _Clock()
+    svc, metrics = _service(engine, senders=[sent.append], clock=clock, alert_relogin_threshold=1)
+    monkeypatch.setattr("backend.app.db.get_engine", lambda: engine)
+    notify_relogin(_fake_request(svc), "hh")
+    # событие записано в MetricsStore
+    assert metrics.count_in_window(EVENT_RELOGIN, "hh", window_minutes=60) == 1
+    # алерт отправлен (порог 1)
+    assert len(sent) == 1
+    assert "логин" in sent[0]
+    assert "hh" in sent[0]
+
+
+def test_notify_relogin_no_alerts_state_still_records(engine, monkeypatch):
+    from backend.app.alerting import notify_relogin
+
+    monkeypatch.setattr("backend.app.db.get_engine", lambda: engine)
+    # app.state без alerts — событие пишется, алерт не шлится, исключений нет
+    request = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespace()))
+    notify_relogin(request, "hh")
+    assert MetricsStore(engine).count_in_window(EVENT_RELOGIN, "hh", window_minutes=60) == 1
 
 
 # ------------------------------------------------------------------ build_senders

@@ -12,15 +12,27 @@ POST /hh/sidecar/sync — экспорт storage_state из sidecar в пул.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Request
 
 import backend.app.sidecar_gateway as sidecar_gw
+from backend.app.alerting import notify_relogin
 from backend.app.config import Settings, get_settings
 from backend.app.deps import get_current_user, get_user_storage
 from backend.app.errors import ApiError
-from backend.app.hh_gateway import get_pool, public_view, test_connection
+from backend.app.hh_gateway import (
+    browser_mode,
+    build_source,
+    get_pool,
+    load_process_config,
+    public_view,
+    test_connection,
+)
 from backend.app.models import User
 from backend.app.schemas.data import HHConnectRequest
+from core.models import DEFAULT_SOURCE
+from core.sources.base import CaptchaError, SourceError, SourceNotSupported
 from core.storage.sql import SqlStorage
 
 router = APIRouter(prefix="/hh", tags=["hh"])
@@ -60,6 +72,62 @@ def test_hh_connection(
     settings: Settings = Depends(get_settings),
 ) -> dict:
     return test_connection(storage, settings)
+
+
+@router.get("/session")
+def get_hh_session(
+    request: Request,
+    user: User = Depends(get_current_user),
+    storage: SqlStorage = Depends(get_user_storage),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Пробник сессии hh.ru (уведомление о повторном логине в ЛК, этап 4).
+
+    Открывает auth-required страницу (лента переговоров) и детектит редирект
+    на логин. Если сессия истекла — событие relogin_required + алерт.
+    Возвращает {logged_in, url, captcha, mode, checked_at}; если проверка
+    невозможна (нет браузера/CDP) — logged_in=None.
+    """
+    cfg = load_process_config()
+    source = build_source(storage, settings, config=cfg, name=DEFAULT_SOURCE)
+    mode = browser_mode(settings)
+    checked_at = datetime.now(UTC).isoformat()
+    try:
+        result = source.check_session()
+    except SourceNotSupported as exc:
+        raise ApiError("source_unsupported", str(exc), 409) from exc
+    except CaptchaError as exc:
+        # Капча не блокирует пробник: сообщаем, сессия — по редиректу.
+        return {
+            "logged_in": False,
+            "url": "",
+            "captcha": True,
+            "mode": mode,
+            "error": str(exc),
+            "checked_at": checked_at,
+        }
+    except SourceError as exc:
+        # Браузер недоступен / CDP-ошибка — проверка невозможна.
+        return {
+            "logged_in": None,
+            "url": "",
+            "captcha": False,
+            "mode": mode,
+            "error": str(exc),
+            "checked_at": checked_at,
+        }
+
+    logged_in = bool(result.get("logged_in"))
+    if not logged_in:
+        notify_relogin(request, DEFAULT_SOURCE)
+
+    return {
+        "logged_in": logged_in,
+        "url": result.get("url", ""),
+        "captcha": bool(result.get("captcha", False)),
+        "mode": mode,
+        "checked_at": checked_at,
+    }
 
 
 # ------------------------------------------------- noVNC sidecar (этап 4)

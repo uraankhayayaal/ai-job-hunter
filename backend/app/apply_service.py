@@ -17,7 +17,12 @@ from typing import Any
 from core.guard_check import run_checks
 from core.models import DEFAULT_SOURCE
 from core.record_apply import record
-from core.sources.base import CaptchaError, SourceError, SourceNotSupported
+from core.sources.base import (
+    CaptchaError,
+    ReloginRequiredError,
+    SourceError,
+    SourceNotSupported,
+)
 from core.storage.base import Storage
 
 
@@ -35,7 +40,8 @@ def perform_apply(
 ) -> dict:
     """Ядро отклика. Возвращает результат (dict), не бросает исключений.
 
-    status: applied | blocked | needs_captcha | unsupported | not_found | error.
+    status: applied | blocked | needs_captcha | needs_relogin | unsupported
+    | not_found | error.
 
     `source_name` — источник вакансии (ключ (source, id)); поиск строки,
     гвард и фиксация учитывают источник.
@@ -77,6 +83,15 @@ def perform_apply(
             return {
                 "status": "needs_captcha",
                 "stage": "captcha",
+                "error": str(exc),
+                "errors": [str(exc)],
+            }
+        except ReloginRequiredError as exc:
+            # Сессия hh.ru истекла (до SourceError — подкласс): отклик не
+            # выполняется, пользователю — повторный логин (уведомление в ЛК).
+            return {
+                "status": "needs_relogin",
+                "stage": "relogin",
                 "error": str(exc),
                 "errors": [str(exc)],
             }

@@ -11,6 +11,7 @@ import type {
   Dashboard,
   HHConnectRequest,
   HHConnectionView,
+  HHSessionStatus,
   HHTestResult,
   Job,
   JobEvent,
@@ -281,6 +282,7 @@ export const api = {
   startSidecar: () => apiPost<SidecarStartResult>("/hh/sidecar"),
   stopSidecar: () => apiDelete<{ stopped: boolean }>("/hh/sidecar"),
   syncSidecar: () => apiPost<SidecarSyncResult>("/hh/sidecar/sync"),
+  getHHSession: () => apiGet<HHSessionStatus>("/hh/session"),
 
   // monitoring (публичные, без auth)
   getStatus: () => apiGet<MonitoringStatus>("/monitoring/status"),

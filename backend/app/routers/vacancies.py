@@ -7,8 +7,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
+from backend.app.alerting import notify_relogin
 from backend.app.apply_service import perform_apply
 from backend.app.config import Settings, get_settings
 from backend.app.deps import get_user_storage
@@ -120,6 +121,7 @@ def update_vacancy(
 def apply_to_vacancy(
     vacancy_id: str,
     body: ApplyRequest,
+    request: Request,
     storage: SqlStorage = Depends(get_user_storage),
     settings: Settings = Depends(get_settings),
     source: str = Query(DEFAULT_SOURCE, description="Источник вакансии (hh/habr/getmatch)"),
@@ -162,6 +164,13 @@ def apply_to_vacancy(
         raise ApiError("guard_blocked", msg, 409, details=guard)
     if st == "needs_captcha":
         raise ApiError("needs_captcha", "капча на hh.ru — решите через VNC и повторите", 424)
+    if st == "needs_relogin":
+        notify_relogin(request, source)
+        raise ApiError(
+            "needs_relogin",
+            "сессия hh.ru истекла — войдите заново (ЛК → hh.ru) и повторите",
+            424,
+        )
     if st == "unsupported":
         raise ApiError("source_unsupported", result.get("error", "отклик не поддерживается"), 409)
     if st == "error":

@@ -561,3 +561,129 @@ def test_api_hh_isolation(
         assert client.get("/hh/connection", headers=h_b).json()["connected"] is False
         # у A — подключено
         assert client.get("/hh/connection", headers=h_a).json()["connected"] is True
+
+
+# ========================================================= API /hh/session
+class _FakeSessionSource:
+    """Фейковый источник с управляемым check_session()."""
+
+    def __init__(self, result: dict | None = None, exc: Exception | None = None) -> None:
+        self._result = result
+        self._exc = exc
+
+    def check_session(self) -> dict:
+        if self._exc is not None:
+            raise self._exc
+        return self._result or {}
+
+
+def _patch_session_source(
+    monkeypatch: pytest.MonkeyPatch, source: object, relogin_calls: list | None = None
+) -> None:
+    def fake(storage, settings, config=None, name="hh"):
+        return source
+
+    monkeypatch.setattr("backend.app.routers.hh.build_source", fake)
+    if relogin_calls is not None:
+        monkeypatch.setattr(
+            "backend.app.routers.hh.notify_relogin",
+            lambda request, source_name: relogin_calls.append(source_name),
+        )
+
+
+def test_api_hh_session_requires_auth(pg_engine: Engine) -> None:
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        assert client.get("/hh/session").status_code == 401
+
+
+def test_api_hh_session_logged_in(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relogin_calls: list[str] = []
+    _patch_session_source(
+        monkeypatch,
+        _FakeSessionSource(
+            result={"logged_in": True, "url": "https://hh.ru/applicant/negotiations"}
+        ),
+        relogin_calls,
+    )
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        tokens, _ = _register(client)
+        r = client.get("/hh/session", headers=_auth(tokens))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["logged_in"] is True
+        assert body["captcha"] is False
+        assert body["url"] == "https://hh.ru/applicant/negotiations"
+        assert "mode" in body
+        assert "checked_at" in body
+        assert relogin_calls == []  # сессия жива — алерт не нужен
+
+
+def test_api_hh_session_expired(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relogin_calls: list[str] = []
+    _patch_session_source(
+        monkeypatch,
+        _FakeSessionSource(result={"logged_in": False, "url": "https://passport.hh.ru/login"}),
+        relogin_calls,
+    )
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        tokens, _ = _register(client)
+        r = client.get("/hh/session", headers=_auth(tokens))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["logged_in"] is False
+        assert body["url"] == "https://passport.hh.ru/login"
+        assert relogin_calls == ["hh"]  # сессия истекла — событие + алерт
+
+
+def test_api_hh_session_source_error(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sources.base import SourceError
+
+    _patch_session_source(monkeypatch, _FakeSessionSource(exc=SourceError("CDP недоступен")))
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        tokens, _ = _register(client)
+        r = client.get("/hh/session", headers=_auth(tokens))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["logged_in"] is None  # проверка невозможна
+        assert body["captcha"] is False
+        assert "CDP" in body["error"]
+
+
+def test_api_hh_session_captcha(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sources.base import CaptchaError
+
+    _patch_session_source(monkeypatch, _FakeSessionSource(exc=CaptchaError("капча")))
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        tokens, _ = _register(client)
+        r = client.get("/hh/session", headers=_auth(tokens))
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["logged_in"] is False
+        assert body["captcha"] is True
+        assert "капча" in body["error"]
+
+
+def test_api_hh_session_unsupported(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.sources.base import SourceNotSupported
+
+    _patch_session_source(monkeypatch, _FakeSessionSource(exc=SourceNotSupported("нет метода")))
+    app, _ = _app_with(pg_engine, fast_fn)
+    with TestClient(app) as client:
+        tokens, _ = _register(client)
+        r = client.get("/hh/session", headers=_auth(tokens))
+        assert r.status_code == 409

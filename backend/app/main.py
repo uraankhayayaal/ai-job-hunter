@@ -58,6 +58,15 @@ def create_app(
         app.state.events_bus = (
             events_bus if events_bus is not None else build_events_bus(app_settings)
         )
+        # AlertService (этап 4/9): персистентный кулдаун алертов между
+        # запросами (RAM-алерт /monitoring/status, relogin hh.ru).
+        from backend.app.alerting import AlertService
+        from backend.app.db import get_engine as _get_engine
+        from core.metrics import MetricsStore
+
+        app.state.alerts = AlertService(
+            app_settings, MetricsStore(_get_engine())
+        )
         try:
             yield
         finally:

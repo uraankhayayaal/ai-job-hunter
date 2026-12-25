@@ -38,6 +38,14 @@ class CaptchaError(SourceError):
     Глобальный блок сессии — цикл останавливается (job -> needs_captcha)."""
 
 
+class ReloginRequiredError(SourceError):
+    """Сессия hh.ru истекла: требуется повторный логин (уведомление в ЛК).
+
+    Мутации (apply/boost/chats/sync_statuses) детектят редирект на страницу
+    логина; пробник check_session() возвращает logged_in=False. Отклик/поднятие
+    не выполняются — пользователю предлагается войти заново."""
+
+
 class JobSource(ABC):
     """Протокол источника вакансий.
 

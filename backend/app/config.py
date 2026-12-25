@@ -143,6 +143,12 @@ class Settings(BaseSettings):
     alert_cooldown_minutes: int = 30
     alert_captcha_threshold: int = 3
     alert_source_error_threshold: int = 5
+    # Сессия hh.ru истекла (уведомление в ЛК, этап 4): алерт при N+ событиях
+    # relogin_required за окно. Порог 1 — любое истечение сессии алертится.
+    alert_relogin_threshold: int = 1
+    # Давление по RAM пула браузеров (этап 4/9): алерт, когда занятая память
+    # превышает этот процент (gauge, не счётчик событий). 0 = выключено.
+    alert_ram_percent: int = 85
     # Telegram-бот (ALERTS_TELEGRAM_BOT_TOKEN + ALERTS_TELEGRAM_CHAT_ID).
     alerts_telegram_bot_token: str = ""
     alerts_telegram_chat_id: str = ""
