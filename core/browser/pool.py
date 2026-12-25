@@ -212,6 +212,10 @@ class BrowserPool:
             )
         )
 
+    def load_state(self, user_id: int) -> dict | None:
+        """Прочитать storage_state юзера (None, если его ещё нет)."""
+        return self._load_state(user_id)
+
     def close_user(self, user_id: int) -> bool:
         """Удалить состояние юзера (логаут/удаление). True, если state был."""
         p = self._state_file(user_id)

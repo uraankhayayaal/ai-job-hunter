@@ -104,15 +104,20 @@ services:
 
   browser:
     build:
-      context: infra/docker/browser
+      context: .
+      dockerfile: infra/docker/browser/Dockerfile
     image: ${BROWSER_IMAGE:-hh-playwright-browser:local}
     user: "1000:1000"
     network_mode: host
     environment:
       TZ: Europe/Moscow
+      # Control service per-user sidecar'ов (этап 4): 127.0.0.1:9230
+      SIDECAR_CONTROL_PORT: ${SIDECAR_CONTROL_PORT:-9230}
     volumes:
       - ${BROWSER_PROFILE_DIR:-/home/ayaal/.pw-mcp-profile}:/home/pwuser/pw-profile
       - ${VNC_PASSWD_FILE:-/home/ayaal/.vnc/passwd}:/vnc/passwd:ro
+      # Профили sidecar (user_N) — на хосте должны существовать и принадлежать uid 1000
+      - ${SIDECAR_BASE_DIR:-/home/ayaal/.hh-saas/sidecars}:/home/pwuser/sidecars
     shm_size: "256m"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:9222/json/version"]

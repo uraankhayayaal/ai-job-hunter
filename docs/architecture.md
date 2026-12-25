@@ -146,8 +146,8 @@ plug-in без изменения ядра.
 **Решение:** один Chromium (существующий browser-сервис, CDP :9222) + N
 изолированных Playwright-контекстов на пользователя — НЕ браузер на
 пользователя. `core/browser/pool.py` (`BrowserPool`), режим включается
-`BROWSER_POOL_ENABLED` (по умолчанию выключен, пока не готовы flow
-«подключить hh.ru» и noVNC — tasks 2–3).
+`BROWSER_POOL_ENABLED` (по умолчанию выключен; flow «подключить hh.ru» и
+noVNC-sidecar готовы — см. ниже).
 
 Обоснование:
 - RAM-бюджет: контекст ≈ 50–150 МБ против ~500 МБ+ на Chromium-процесс.
@@ -182,12 +182,26 @@ CDP-сессия → свежий контекст, загруженный из 
 Eviction: `evict_idle()` удаляет state-файлы idle-юзеров (не busy, старше
 `idle_timeout`).
 
-noVNC/капча (tasks 2–3, «sidecar»-модель): пул-Chromium остаётся headless;
-при капче поднимается короткоживущий видимый sidecar на пользователя
-(Xvfb `:N` + x11vnc + отдельный Chromium с user-data-dir из storage_state
-пользователя) + websockify/noVNC в личном кабинете; после решения —
-storage_state экспортируется обратно в пул, sidecar закрывается. Ограничение
-~4 одновременных sidecar'ов.
+noVNC/капча («sidecar»-модель, tasks 2–3): пул-Chromium остаётся headless;
+видимый sidecar на пользователя поднимается по требованию:
+`core/browser/sidecar.py` (`SidecarManager`) — Xvfb `:100+слот` + x11vnc
+`:6000+слот` + отдельный Chromium (CDP `:9300+слот`, user-data-dir из
+`SIDECAR_BASE_DIR`) + websockify/noVNC `:9400+слот`. Управление — control
+service в browser-контейнере (`infra/docker/browser/control_service.py`,
+порт 9230, host-сеть; stdlib HTTP, опциональный токен `X-Control-Token`).
+Бэкенд-гейтвей `backend/app/sidecar_gateway.py` + эндпоинты `/hh/sidecar*`
+(auth, только владелец; доступны только в pool-режиме, иначе 409):
+- `POST /hh/sidecar` — старт (идемпотентен); если у юзера есть storage_state
+  в пуле — вливается в sidecar (та же сессия: логин или решение капчи);
+  ответ — `novnc_url` + `vnc_password`;
+- `POST /hh/sidecar/sync` — экспорт storage_state из sidecar в пул
+  (`BrowserPool.store_state`) + эвристика `hh_session` (cookies домена hh.ru);
+- `DELETE /hh/sidecar` — стоп; `GET /hh/sidecar` — статус (без пароля).
+
+Флоу: «подключить hh.ru» — старт sidecar → логин через noVNC → sync;
+капча — job `needs_captcha` → старт sidecar (инъекция state пула) →
+решение через noVNC → sync → `POST /jobs/{id}/retry`. Ограничение ~4
+одновременных sidecar'ов (лимит control service → 503).
 
 Точка роста (этап 9): пул контейнеров (по 1 Chromium) с очередью задач в
 Redis — интерфейс `BrowserPool` (`with_context`/`store_state`/`evict_idle`)

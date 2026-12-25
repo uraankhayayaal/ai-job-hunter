@@ -65,6 +65,12 @@ class Settings(BaseSettings):
     browser_pool_max_active: int = 16
     browser_pool_idle_timeout_minutes: int = 60
 
+    # --- noVNC-sidecar на пользователя (этап 4): control service в browser-контейнере
+    # (host-сеть, 127.0.0.1). Юзер логинится в hh.ru / решает капчу через noVNC;
+    # состояние экспортируется в пул (BrowserPool.store_state).
+    browser_sidecar_control_url: str = "http://127.0.0.1:9230"
+    browser_sidecar_control_token: str = ""
+
     # --- LLM (BYO): у платформы нет ключей — per-user настройки в таблице user_llm
     # (шифруются Fernet). Без ключа пользователя цикл идёт в детерминированном
     # режиме. Дневной лимит токенов на пользователя (0 = без лимита); при
