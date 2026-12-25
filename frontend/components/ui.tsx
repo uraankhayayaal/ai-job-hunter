@@ -10,6 +10,11 @@ export function RelevanceBadge({ relevance }: { relevance: string | null | undef
   return <span className={`badge ${relevanceClass(relevance)}`.trim()}>{relevance || "—"}</span>;
 }
 
+export function SourceBadge({ source }: { source: string | null | undefined }) {
+  const s = source || "hh";
+  return <span className={`badge ${s === "habr" ? "badge-accent" : ""}`.trim()}>{s}</span>;
+}
+
 export function Loading({ text = "Загрузка…" }: { text?: string }) {
   return (
     <div className="loading-block">

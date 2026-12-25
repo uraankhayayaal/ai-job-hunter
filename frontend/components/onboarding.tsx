@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, ApiError } from "@/lib/api";
 import { trackEvent } from "@/lib/analytics";
+import { keywordsToString, parseKeywords } from "@/lib/prefs";
 import type {
   ExcludedCompany,
   HHConnectionView,
@@ -144,7 +145,7 @@ export function Onboarding() {
     const goalsDone =
       !!prefs &&
       ((prefs.salary_range ?? "").trim().length > 0 ||
-        (prefs.triage_keywords?.length ?? 0) > 0);
+        Object.keys(prefs.triage_keywords ?? {}).length > 0);
     const companiesDone =
       (profile?.excluded_companies?.length ?? 0) > 0 || skipped.includes(3);
     const llmDone = !!llm && llm.has_key || skipped.includes(4);
@@ -172,7 +173,7 @@ export function Onboarding() {
     });
     if (prefs) {
       setSalaryRange(prefs.salary_range ?? "");
-      setKeywords((prefs.triage_keywords ?? []).join(", "));
+      setKeywords(keywordsToString(prefs.triage_keywords ?? {}));
     }
     if (profile) setCompanies(profile.excluded_companies ?? []);
     if (llm) {
@@ -259,17 +260,13 @@ export function Onboarding() {
   }
 
   // ------------------------------------------------------------- step 3: goals
-  function parseList(s: string): string[] {
-    return s.split(",").map((x) => x.trim()).filter(Boolean);
-  }
-
   async function doSavePrefs() {
     setSavingPrefs(true);
     setPrefsMsg(null);
     try {
       await api.putPreferences({
         salary_range: salaryRange.trim() || undefined,
-        triage_keywords: parseList(keywords),
+        triage_keywords: parseKeywords(keywords),
       });
       await refresh();
       setPrefsMsg({ ok: true, text: "Цели сохранены" });
@@ -547,9 +544,9 @@ export function Onboarding() {
                   id="ob-kw"
                   value={keywords}
                   onChange={(e) => setKeywords(e.target.value)}
-                  placeholder="go, kubernetes, ai-агенты"
+                  placeholder="R1: go, k8s; R2: python, ai"
                 />
-                <span className="muted">через запятую</span>
+                <span className="muted">по слотам: R1: go, k8s; R2: python</span>
               </div>
               {prefsMsg && (
                 <div className={prefsMsg.ok ? "form-ok" : "form-error"} style={{ marginTop: "0.75rem" }}>

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import type { Cycle, Dashboard, Job } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
-import { Empty, Loading, StatusBadge } from "@/components/ui";
+import { Empty, Loading, SourceBadge, StatusBadge } from "@/components/ui";
 import { JobProgress } from "@/components/job-progress";
 import { StatsPanel } from "@/components/stats-panel";
 
@@ -65,6 +65,20 @@ export default function DashboardPage() {
   const v = dash?.vacancies;
   const a = dash?.applications;
   const cycleRunning = jobs.some((j) => ACTIVE.has(j.status));
+  const bySourceRows = v && a
+    ? Array.from(
+        new Set([
+          ...Object.keys(v.by_source ?? {}),
+          ...Object.keys(a.by_source ?? {}),
+        ]),
+      )
+        .sort()
+        .map((source) => ({
+          source,
+          vac: v.by_source?.[source],
+          app: a.by_source?.[source],
+        }))
+    : [];
 
   return (
     <>
@@ -154,6 +168,46 @@ export default function DashboardPage() {
                 {status}: {count}
               </span>
             ))}
+          </div>
+        ) : (
+          <Empty text="Нет данных" />
+        )}
+      </div>
+
+      <div className="card">
+        <h2>По источникам</h2>
+        {bySourceRows.length > 0 ? (
+          <div className="table-wrap">
+            <table className="data">
+              <thead>
+                <tr>
+                  <th>Источник</th>
+                  <th>Вакансий</th>
+                  <th>Исследовано</th>
+                  <th>Топ-10</th>
+                  <th>Откликов</th>
+                  <th>Приглашений</th>
+                  <th>Отказов</th>
+                  <th>Конверсия</th>
+                </tr>
+              </thead>
+              <tbody>
+                {bySourceRows.map((row) => (
+                  <tr key={row.source}>
+                    <td>
+                      <SourceBadge source={row.source} />
+                    </td>
+                    <td>{row.vac?.total ?? 0}</td>
+                    <td>{row.vac?.researched ?? 0}</td>
+                    <td>{row.vac?.top10 ?? 0}</td>
+                    <td>{row.app?.total ?? 0}</td>
+                    <td>{row.app?.invitations ?? 0}</td>
+                    <td>{row.app?.rejections ?? 0}</td>
+                    <td>{row.app ? `${(row.app.conversion * 100).toFixed(1)}%` : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         ) : (
           <Empty text="Нет данных" />

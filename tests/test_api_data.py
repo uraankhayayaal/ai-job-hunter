@@ -160,6 +160,24 @@ def test_vacancies_filters(client):
     assert client.get("/vacancies", headers=h, params={"q": "python"}).json()["total"] == 1
 
 
+def test_vacancies_source_filter(client):
+    tokens, uid = _register(client)
+    st = _storage_for(uid)
+    st.upsert_vacancy(_vacancy("h1", "R1", source="hh"))
+    st.upsert_vacancy(_vacancy("h2", "R1", source="habr"))
+    st.upsert_vacancy(_vacancy("h3", "R2", source="habr"))
+    h = _auth_header(tokens)
+
+    assert client.get("/vacancies", headers=h).json()["total"] == 3
+    r = client.get("/vacancies", headers=h, params={"source": "hh"})
+    assert r.json()["total"] == 1
+    assert r.json()["items"][0]["id"] == "h1"
+    assert r.json()["items"][0]["source"] == "hh"
+    r = client.get("/vacancies", headers=h, params={"source": "habr"})
+    assert r.json()["total"] == 2
+    assert {i["id"] for i in r.json()["items"]} == {"h2", "h3"}
+
+
 def test_vacancies_pagination(client):
     tokens, uid = _register(client)
     st = _storage_for(uid)
@@ -500,6 +518,29 @@ def test_dashboard_metrics(client):
     assert a["invitations"] == 2
     assert a["rejections"] == 1
     assert a["conversion"] == 0.5
+
+
+def test_dashboard_by_source(client):
+    tokens, uid = _register(client)
+    st = _storage_for(uid)
+    # hh: 2 вакансии (1 исследовано + топ-10, 1 отклик), 2 отклика (приглашение + отказ)
+    st.upsert_vacancy(_vacancy("b1", "R1", source="hh", исследовано="2026-12-02", топ10="да"))
+    st.upsert_vacancy(_vacancy("b2", "R1", source="hh", отклик="2026-12-03", статус="отклик"))
+    # habr: 1 вакансия (исследовано), 1 отклик (приглашение)
+    st.upsert_vacancy(_vacancy("b3", "R1", source="habr", исследовано="2026-12-04"))
+    st.upsert_application(_application("b1", "R1", source="hh", статус="приглашение"))
+    st.upsert_application(_application("b2", "R1", source="hh", статус="отказ"))
+    st.upsert_application(_application("b3", "R1", source="habr", статус="приглашение"))
+    h = _auth_header(tokens)
+
+    r = client.get("/dashboard", headers=h)
+    assert r.status_code == 200
+    v = r.json()["vacancies"]["by_source"]
+    a = r.json()["applications"]["by_source"]
+    assert v["hh"] == {"total": 2, "researched": 1, "applied": 1, "top10": 1}
+    assert v["habr"] == {"total": 1, "researched": 1, "applied": 0, "top10": 0}
+    assert a["hh"] == {"total": 2, "invitations": 1, "rejections": 1, "conversion": 0.5}
+    assert a["habr"] == {"total": 1, "invitations": 1, "rejections": 0, "conversion": 1.0}
 
 
 def test_dashboard_stats(client):

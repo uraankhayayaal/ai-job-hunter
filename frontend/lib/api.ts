@@ -198,24 +198,25 @@ export const api = {
   jobEventsUrl: (id: number) => `${API_URL}/jobs/${id}/events`,
 
   // vacancies
-  listVacancies: (p: {
-    resume?: string;
-    status?: string;
-    top10?: boolean;
-    relevance?: string;
-    q?: string;
-    limit?: number;
-    offset?: number;
-  }) => {
-    const { top10, ...rest } = p;
-    return apiGet<Paginated<Vacancy>>(
-      `/vacancies${qs({ ...rest, top10: top10 === undefined ? undefined : top10 ? "да" : "нет" })}`,
-    );
-  },
-  updateVacancy: (id: string, resume: string, body: VacancyUpdate) =>
-    apiPatch<Vacancy>(`/vacancies/${id}${qs({ resume })}`, body),
-  applyToVacancy: (id: string, body: ApplyRequest) =>
-    apiPost<ApplyResult>(`/vacancies/${id}/apply`, body),
+   listVacancies: (p: {
+     resume?: string;
+     status?: string;
+     top10?: boolean;
+     relevance?: string;
+     source?: string;
+     q?: string;
+     limit?: number;
+     offset?: number;
+   }) => {
+     const { top10, ...rest } = p;
+     return apiGet<Paginated<Vacancy>>(
+       `/vacancies${qs({ ...rest, top10: top10 === undefined ? undefined : top10 ? "да" : "нет" })}`,
+     );
+   },
+   updateVacancy: (id: string, resume: string, body: VacancyUpdate) =>
+     apiPatch<Vacancy>(`/vacancies/${id}${qs({ resume })}`, body),
+   applyToVacancy: (id: string, body: ApplyRequest, source?: string) =>
+     apiPost<ApplyResult>(`/vacancies/${id}/apply${qs({ source })}`, body),
 
   // applications
   listApplications: (p: { resume?: string; status?: string; limit?: number; offset?: number }) =>

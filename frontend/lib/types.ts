@@ -27,6 +27,20 @@ export interface Paginated<T> {
 }
 
 // ------------------------------------------------------------- dashboard
+export interface SourceVacancyStats {
+  total: number;
+  researched: number;
+  applied: number;
+  top10: number;
+}
+
+export interface SourceApplicationStats {
+  total: number;
+  invitations: number;
+  rejections: number;
+  conversion: number;
+}
+
 export interface Dashboard {
   vacancies: {
     total: number;
@@ -34,12 +48,14 @@ export interface Dashboard {
     applied: number;
     top10: number;
     by_status: Record<string, number>;
+    by_source: Record<string, SourceVacancyStats>;
   };
   applications: {
     total: number;
     invitations: number;
     rejections: number;
     conversion: number;
+    by_source: Record<string, SourceApplicationStats>;
   };
 }
 
@@ -146,6 +162,7 @@ export interface ApplyRequest {
   letter?: string;
   hypothesis?: string;
   customization?: string;
+  manual?: boolean;
 }
 
 export interface ApplyResult {
@@ -259,14 +276,14 @@ export interface LLMTestResult {
 
 export interface Preferences {
   salary_range: string | null;
-  triage_keywords: string[];
-  sources: string[];
+  triage_keywords: Record<string, string[]>;
+  sources: Record<string, boolean>;
 }
 
 export interface PreferencesUpdate {
   salary_range?: string;
-  triage_keywords?: string[];
-  sources?: string[];
+  triage_keywords?: Record<string, string[]>;
+  sources?: Record<string, boolean>;
 }
 
 // ------------------------------------------------------------- profile

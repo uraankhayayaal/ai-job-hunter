@@ -88,8 +88,8 @@ function stubServer(opts: {
   );
   vi.mocked(api.getPreferences).mockResolvedValue({
     salary_range: o.salary || null,
-    triage_keywords: [],
-    sources: [],
+    triage_keywords: {},
+    sources: {},
   });
   vi.mocked(api.getProfile).mockResolvedValue(emptyProfile);
   vi.mocked(api.getLLMSettings).mockResolvedValue({ ...noLlm, has_key: o.llmKey, deterministic: !o.llmKey });

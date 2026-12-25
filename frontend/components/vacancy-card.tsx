@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api, ApiError } from "@/lib/api";
 import { fmtDate } from "@/lib/format";
 import type { Vacancy } from "@/lib/types";
-import { RelevanceBadge, StatusBadge } from "./ui";
+import { RelevanceBadge, SourceBadge, StatusBadge } from "./ui";
 
 function splitReq(s: string | null): string[] {
   if (!s) return [];
@@ -45,19 +45,25 @@ export function VacancyCard({
   const [customization, setCustomization] = useState("");
 
   const applied = vacancy.status === "отклик" || vacancy.status === "оффер";
+  const isHabr = (vacancy.source ?? "hh") === "habr";
 
   async function doApply() {
     if (!vacancy.id || !vacancy.resume_slot) return;
     setApplying(true);
     setMsg(null);
     try {
-      await api.applyToVacancy(vacancy.id, {
-        resume: vacancy.resume_slot,
-        letter: letter || undefined,
-        hypothesis: hypothesis || undefined,
-        customization: customization || undefined,
-      });
-      setMsg({ ok: true, text: "Отклик отправлен" });
+      await api.applyToVacancy(
+        vacancy.id,
+        {
+          resume: vacancy.resume_slot,
+          letter: letter || undefined,
+          hypothesis: hypothesis || undefined,
+          customization: customization || undefined,
+          manual: isHabr ? true : undefined,
+        },
+        vacancy.source ?? undefined,
+      );
+      setMsg({ ok: true, text: isHabr ? "Отклик зафиксирован" : "Отклик отправлен" });
       setShowApply(false);
       setLetter("");
       setHypothesis("");
@@ -94,6 +100,7 @@ export function VacancyCard({
           <div className="muted">{vacancy.company || "Компания не указана"}</div>
         </div>
         <div className="chip-row">
+          <SourceBadge source={vacancy.source} />
           <StatusBadge status={vacancy.status} />
           <RelevanceBadge relevance={vacancy.relevance} />
           {vacancy.fit_score != null && (
@@ -142,6 +149,12 @@ export function VacancyCard({
 
       {showApply && (
         <div style={{ marginTop: "1rem", borderTop: "1px solid var(--border)", paddingTop: "1rem" }}>
+          {isHabr && (
+            <p className="muted" style={{ margin: "0 0 0.75rem" }}>
+              Отклик на habr.ru делается вручную на сайте — здесь фиксируется результат
+              (guard + запись в журнал).
+            </p>
+          )}
           <div className="field">
             <label htmlFor={`letter-${vacancy.id}`}>Сопроводительное письмо</label>
             <textarea
@@ -172,7 +185,11 @@ export function VacancyCard({
             </div>
           </div>
           <button className="btn btn-primary" onClick={doApply} disabled={applying}>
-            {applying ? "Отправляем…" : "Отправить отклик"}
+            {applying
+              ? "Отправляем…"
+              : isHabr
+                ? "Зафиксировать отклик"
+                : "Отправить отклик"}
           </button>
           <span className="muted" style={{ marginLeft: "0.75rem" }}>
             Резюме: {vacancy.resume_slot || "—"}

@@ -25,10 +25,18 @@ interface Filters {
   status: string;
   relevance: string;
   top10: boolean;
+  source: string;
   q: string;
 }
 
-const EMPTY_FILTERS: Filters = { resume: "", status: "", relevance: "", top10: false, q: "" };
+const EMPTY_FILTERS: Filters = {
+  resume: "",
+  status: "",
+  relevance: "",
+  top10: false,
+  source: "",
+  q: "",
+};
 
 export default function VacanciesPage() {
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
@@ -47,6 +55,7 @@ export default function VacanciesPage() {
         status: filters.status || undefined,
         relevance: filters.relevance || undefined,
         top10: filters.top10 || undefined,
+        source: filters.source || undefined,
         q: filters.q || undefined,
         limit: PAGE_SIZE,
         offset,
@@ -115,6 +124,14 @@ export default function VacanciesPage() {
                   {r}
                 </option>
               ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="f-source">Источник</label>
+            <select id="f-source" value={filters.source} onChange={(e) => set("source", e.target.value)}>
+              <option value="">Все</option>
+              <option value="hh">hh</option>
+              <option value="habr">habr</option>
             </select>
           </div>
           <div className="field">

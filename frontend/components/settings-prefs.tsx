@@ -1,47 +1,58 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { keywordsToString, parseKeywords } from "@/lib/prefs";
+import type { Preferences } from "@/lib/types";
+
+const SOURCE_OPTIONS = [
+  { key: "hh", label: "hh.ru" },
+  { key: "habr", label: "habr career" },
+] as const;
 
 export function SettingsPrefs() {
-  const [salaryRange, setSalaryRange] = useState("");
+  const [salary, setSalary] = useState("");
   const [keywords, setKeywords] = useState("");
-  const [sources, setSources] = useState("");
+  const [sourceMap, setSourceMap] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const p = await api.getPreferences();
-      setSalaryRange(p.salary_range ?? "");
-      setKeywords((p.triage_keywords ?? []).join(", "));
-      setSources((p.sources ?? []).join(", "));
-    } catch {
-      // игнорируем: поля останутся пустыми
-    }
+  useEffect(() => {
+    let alive = true;
+    api
+      .getPreferences()
+      .then((p) => {
+        if (!alive) return;
+        setSalary(p.salary_range ?? "");
+        setKeywords(keywordsToString(p.triage_keywords ?? {}));
+        setSourceMap(p.sources ?? {});
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  function parseList(s: string): string[] {
-    return s
-      .split(",")
-      .map((x) => x.trim())
-      .filter(Boolean);
+  // Backend-семантика: отсутствующий ключ = hh включён, habr выключен.
+  function isSourceOn(key: string): boolean {
+    return sourceMap[key] ?? key === "hh";
   }
 
   async function save() {
     setSaving(true);
     setMsg(null);
     try {
-      await api.putPreferences({
-        salary_range: salaryRange || undefined,
-        triage_keywords: parseList(keywords),
-        sources: parseList(sources),
+      const sources: Record<string, boolean> = {};
+      for (const { key } of SOURCE_OPTIONS) sources[key] = isSourceOn(key);
+      const p: Preferences = await api.putPreferences({
+        salary_range: salary,
+        triage_keywords: parseKeywords(keywords),
+        sources,
       });
-      setMsg({ ok: true, text: "Настройки процесса сохранены" });
+      setSalary(p.salary_range ?? "");
+      setKeywords(keywordsToString(p.triage_keywords ?? {}));
+      setSourceMap(p.sources ?? {});
+      setMsg({ ok: true, text: "Сохранено" });
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Не удалось сохранить" });
     } finally {
@@ -51,25 +62,51 @@ export function SettingsPrefs() {
 
   return (
     <div className="card">
-      <h2>Настройки процесса</h2>
+      <h2>Настройки поиска</h2>
       <div className="field">
-        <label htmlFor="pref-salary">Вилка зарплаты</label>
-        <input id="pref-salary" value={salaryRange} onChange={(e) => setSalaryRange(e.target.value)} placeholder="150–250 тыс. ₽" />
+        <label htmlFor="pref-salary">Вилка зарплаты (тыс./мес)</label>
+        <input
+          id="pref-salary"
+          value={salary}
+          onChange={(e) => setSalary(e.target.value)}
+          placeholder="напр.: 250-350"
+        />
       </div>
       <div className="field">
-        <label htmlFor="pref-kw">Ключевые слова триажа</label>
-        <input id="pref-kw" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder="go, kubernetes, ai-агенты" />
-        <span className="muted">через запятую</span>
+        <label htmlFor="pref-kw">Ключевые слова триажа (по слотам)</label>
+        <input
+          id="pref-kw"
+          value={keywords}
+          onChange={(e) => setKeywords(e.target.value)}
+          placeholder="R1: go, k8s; R2: python, ai"
+        />
       </div>
       <div className="field">
-        <label htmlFor="pref-src">Источники</label>
-        <input id="pref-src" value={sources} onChange={(e) => setSources(e.target.value)} placeholder="hh" />
-        <span className="muted">через запятую</span>
+        <span className="muted">Источники</span>
+        <div className="chip-row">
+          {SOURCE_OPTIONS.map(({ key, label }) => (
+            <label
+              key={key}
+              style={{ display: "inline-flex", gap: "0.4rem", alignItems: "center" }}
+            >
+              <input
+                type="checkbox"
+                checked={isSourceOn(key)}
+                onChange={(e) => setSourceMap({ ...sourceMap, [key]: e.target.checked })}
+              />
+              {label}
+            </label>
+          ))}
+        </div>
       </div>
-      <button className="btn btn-primary" onClick={save} disabled={saving} style={{ marginTop: "0.75rem" }}>
+      <button className="btn btn-primary" onClick={save} disabled={saving}>
         {saving ? "Сохраняем…" : "Сохранить"}
       </button>
-      {msg && <div className={msg.ok ? "form-ok" : "form-error"} style={{ marginTop: "0.75rem" }}>{msg.text}</div>}
+      {msg && (
+        <span className={msg.ok ? "form-ok" : "form-error"} style={{ marginLeft: "0.75rem" }}>
+          {msg.text}
+        </span>
+      )}
     </div>
   );
 }

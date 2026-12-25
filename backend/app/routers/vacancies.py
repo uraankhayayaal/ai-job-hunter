@@ -33,6 +33,7 @@ def list_vacancies(
     status: str | None = Query(None, description="Статус"),
     top10: str | None = Query(None, description="да/нет"),
     relevance: str | None = Query(None, description="высокая/средняя/низкая"),
+    source: str | None = Query(None, description="Источник (hh/habr)"),
     q: str | None = Query(None, description="Поиск по компании/названию"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -45,6 +46,8 @@ def list_vacancies(
         if top10 and (r.get("топ10") or "").strip() != top10:
             continue
         if relevance and (r.get("релевантность") or "").strip() != relevance:
+            continue
+        if source and (r.get("source") or DEFAULT_SOURCE) != source:
             continue
         if q:
             qq = q.lower()

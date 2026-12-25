@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { Empty, Loading, RelevanceBadge, StatusBadge } from "@/components/ui";
+import { Empty, Loading, RelevanceBadge, SourceBadge, StatusBadge } from "@/components/ui";
 
 describe("StatusBadge", () => {
   it("рендерит статус с классом цвета", () => {
@@ -25,6 +25,19 @@ describe("RelevanceBadge", () => {
   it("низкая → badge-danger", () => {
     render(<RelevanceBadge relevance="низкая" />);
     expect(screen.getByText("низкая")).toHaveClass("badge-danger");
+  });
+});
+
+describe("SourceBadge", () => {
+  it("habr → badge-accent", () => {
+    render(<SourceBadge source="habr" />);
+    expect(screen.getByText("habr")).toHaveClass("badge", "badge-accent");
+  });
+
+  it("hh / пусто → badge без цвета", () => {
+    render(<SourceBadge source={null} />);
+    const el = screen.getByText("hh");
+    expect(el.className).toBe("badge");
   });
 });
 
