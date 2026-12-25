@@ -1,0 +1,307 @@
+/** Типы ответов API (English keys — см. backend/app/serializers.py). */
+
+export interface UserOut {
+  id: number;
+  email: string;
+  role: string;
+  created_at: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+}
+
+export interface ErrorBody {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+// ------------------------------------------------------------- dashboard
+export interface Dashboard {
+  vacancies: {
+    total: number;
+    researched: number;
+    applied: number;
+    top10: number;
+    by_status: Record<string, number>;
+  };
+  applications: {
+    total: number;
+    invitations: number;
+    rejections: number;
+    conversion: number;
+  };
+}
+
+// ------------------------------------------------------------- jobs
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "failed"
+  | "needs_captcha";
+
+export interface Job {
+  id: number;
+  type: string;
+  status: JobStatus;
+  attempt: number;
+  max_attempts: number;
+  current_step: string | null;
+  params: Record<string, unknown> | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface StartJobRequest {
+  type: "cycle";
+  resumes?: string[];
+  top?: number;
+}
+
+export interface JobEvent {
+  id: string;
+  event: string;
+  data: Record<string, unknown>;
+}
+
+// ------------------------------------------------------------- vacancies
+export interface Vacancy {
+  source: string | null;
+  id: string | null;
+  resume_slot: string | null;
+  found_at: string | null;
+  researched_at: string | null;
+  company: string | null;
+  title: string | null;
+  url: string | null;
+  salary: string | null;
+  work_format: string | null;
+  relevance: string | null;
+  fit_score: number | null;
+  important: string | null;
+  req_common: string | null;
+  req_key: string | null;
+  req_niche: string | null;
+  status: string | null;
+  top10: string | null;
+  applied_at: string | null;
+  reapply_not_before: string | null;
+  notes: string | null;
+}
+
+export interface VacancyUpdate {
+  status?: string;
+  notes?: string;
+  relevance?: string;
+  fit_score?: number;
+  top10?: string;
+  important?: string;
+}
+
+export interface ApplyRequest {
+  resume: string;
+  letter?: string;
+  hypothesis?: string;
+  customization?: string;
+}
+
+export interface ApplyResult {
+  status: string;
+  application: Application;
+  vacancy: Vacancy;
+}
+
+// ------------------------------------------------------------- applications
+export interface Application {
+  source: string | null;
+  vacancy_id: string | null;
+  resume_slot: string | null;
+  applied_at: string | null;
+  company: string | null;
+  title: string | null;
+  hypothesis: string | null;
+  customization: string | null;
+  status: string | null;
+  notes: string | null;
+}
+
+export interface ApplicationUpdate {
+  status?: string;
+  notes?: string;
+}
+
+// ------------------------------------------------------------- research
+export interface ResearchRow {
+  source: string | null;
+  date: string | null;
+  vacancy_id: string | null;
+  resume_slot: string | null;
+  company: string | null;
+  title: string | null;
+  req_common: string | null;
+  req_key: string | null;
+  req_niche: string | null;
+  salary: string | null;
+  work_format: string | null;
+  relevance: string | null;
+  top10: string | null;
+}
+
+// ------------------------------------------------------------- resumes
+export interface ResumeSlot {
+  slot: string;
+  role: string | null;
+  resume_hash: string | null;
+  keywords: string | null;
+  title: string | null;
+  visibility: string | null;
+}
+
+export interface ResumeUpdate {
+  role?: string;
+  resume_hash?: string;
+  keywords?: string;
+  title?: string;
+  visibility?: string;
+}
+
+export interface ResumeHistoryEntry {
+  slot: string;
+  cycle: string | null;
+  changed: string | null;
+  hypothesis: string | null;
+  impact: string | null;
+  created_at: string | null;
+}
+
+export interface ResumeHistoryInput {
+  cycle: string;
+  changed: string;
+  hypothesis?: string;
+  impact?: string;
+}
+
+export interface BoostResult {
+  status: string;
+  slot: string;
+  boosted_at: string | null;
+  evidence: string | null;
+}
+
+// ------------------------------------------------------------- settings
+export interface LLMSettingsView {
+  provider: string;
+  base_url: string | null;
+  model: string | null;
+  has_key: boolean;
+  tokens_used_today: number;
+  daily_token_limit: number;
+  deterministic: boolean;
+  deterministic_reason: string | null;
+}
+
+export interface LLMSettingsUpdate {
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+export interface LLMTestResult {
+  ok: boolean;
+  model: string;
+  error?: string;
+  reply?: string;
+}
+
+export interface Preferences {
+  salary_range: string | null;
+  triage_keywords: string[];
+  sources: string[];
+}
+
+export interface PreferencesUpdate {
+  salary_range?: string;
+  triage_keywords?: string[];
+  sources?: string[];
+}
+
+// ------------------------------------------------------------- profile
+export interface ExcludedCompany {
+  name: string;
+  reason?: string;
+  added_at?: string;
+}
+
+export interface ProfileView {
+  excluded_companies: ExcludedCompany[];
+  resume_hashes: Record<string, string>;
+}
+
+export interface ProfileUpdate {
+  excluded_companies?: ExcludedCompany[];
+  resume_hashes?: Record<string, string>;
+}
+
+// ------------------------------------------------------------- cycles
+export interface Cycle {
+  id: number;
+  started_at: string | null;
+  ended_at: string | null;
+  summary: string | null;
+  metrics: Record<string, unknown> | null;
+  created_at: string;
+}
+
+// ------------------------------------------------------------- hh.ru
+export interface HHConnectionView {
+  connected: boolean;
+  mode: string;
+  slots: Record<string, { has_hash: boolean; title: string }>;
+  cdp: { reachable: boolean; version: string | null; error: string | null };
+}
+
+export interface HHTestResult {
+  ok: boolean;
+  mode: string;
+  cdp: { reachable: boolean; version: string | null; error: string | null };
+  slots: string[];
+  errors: string[];
+}
+
+export interface HHConnectRequest {
+  resumes: Record<string, { hash: string; title?: string; role?: string }>;
+}
+
+export interface SidecarStatus {
+  running: boolean;
+  user_id: number | null;
+  cdp_port: number | null;
+  vnc_port: number | null;
+  started_at: string | null;
+}
+
+export interface SidecarStartResult {
+  novnc_url: string;
+  vnc_password: string;
+  state_injected: boolean;
+}
+
+export interface SidecarSyncResult {
+  saved: boolean;
+  hh_session: string | null;
+}

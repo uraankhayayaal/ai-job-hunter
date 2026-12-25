@@ -53,6 +53,9 @@ def register(body: RegisterRequest, session: Session = Depends(get_session)) -> 
     session.add(user)
     session.flush()
     session.refresh(user)
+    # Явный коммит до выдачи токена: клиент сразу вызывает /auth/me с новым
+    # токеном, а commit в teardown get_session может отстать от ответа (гонка).
+    session.commit()
     return _issue_tokens(user)
 
 
