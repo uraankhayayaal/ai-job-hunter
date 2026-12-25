@@ -258,6 +258,17 @@ subscription = Table(
            nullable=False, server_default=func.now(), onupdate=func.now()),
 )
 
+# --- Биллинг (этап 9, инкремент 2): баланс токенов LLM на пользователя.
+# Платформа списывает токены за использование дефолтной модели; начисляется
+# при trial/pro (и топ-апами). Одна строка на user_id.
+token_balance = Table(
+    "token_balance", core_metadata,
+    Column("user_id", Integer(), primary_key=True),
+    Column("tokens", Integer(), nullable=False, server_default="0"),
+    Column("updated_at", DateTime(timezone=True),
+           server_default=func.now(), onupdate=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -276,4 +287,5 @@ __all__ = [
     "user_settings",
     "analytics_events",
     "subscription",
+    "token_balance",
 ]

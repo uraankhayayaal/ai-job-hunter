@@ -26,6 +26,7 @@ from backend.app.config import Settings
 from backend.app.llm_gateway import (
     LLMConfigError,
     build_llm_client,
+    deduct_balance,
     public_view,
     record_cycle_usage,
     save_settings,
@@ -325,9 +326,10 @@ def test_public_view_token_limit(pg_engine: Engine) -> None:
 
 def test_build_client_no_key(pg_engine: Engine) -> None:
     st = _storage(pg_engine, _uid())
-    client, reason = build_llm_client(st, _settings())
-    assert client is None
-    assert reason == "no_key"
+    sel = build_llm_client(st, _settings())
+    assert sel.client is None
+    assert sel.reason == "no_key"
+    assert sel.source is None
 
 
 def test_build_client_ok(pg_engine: Engine) -> None:
@@ -337,14 +339,15 @@ def test_build_client_ok(pg_engine: Engine) -> None:
         st, s, provider="anthropic", base_url="https://api.anthropic.com",
         model="claude-3", api_key="sk-real",
     )
-    client, reason = build_llm_client(st, s)
-    assert reason == "ok"
-    assert client is not None
-    assert client.enabled is True
-    assert client.provider == "anthropic"
-    assert client.model == "claude-3"
-    assert client.base_url == "https://api.anthropic.com"
-    assert client.api_key == "sk-real"
+    sel = build_llm_client(st, s)
+    assert sel.reason == "ok"
+    assert sel.source == "byo"
+    assert sel.client is not None
+    assert sel.client.enabled is True
+    assert sel.client.provider == "anthropic"
+    assert sel.client.model == "claude-3"
+    assert sel.client.base_url == "https://api.anthropic.com"
+    assert sel.client.api_key == "sk-real"
 
 
 def test_build_client_token_limit(pg_engine: Engine) -> None:
@@ -352,20 +355,119 @@ def test_build_client_token_limit(pg_engine: Engine) -> None:
     s = _settings(llm_daily_token_limit=10)
     save_settings(st, s, provider="openai", model="m", api_key="sk-x")
     st.add_llm_usage(_today(), 10)
-    client, reason = build_llm_client(st, s)
-    assert client is None
-    assert reason == "token_limit"
+    sel = build_llm_client(st, s)
+    assert sel.client is None
+    assert sel.reason == "token_limit"
+    assert sel.source is None
 
 
 def test_build_client_corrupted_key(pg_engine: Engine) -> None:
     st = _storage(pg_engine, _uid())
     other = Fernet.generate_key().decode()
     # ключ зашифрован другим Fernet-ключом -> при чтении CryptoError -> no_key
+    # (платформа недоступна в _settings() -> fallback не срабатывает)
     save_settings(st, _settings(fernet_key=other), provider="openai", model="m",
                   api_key="sk-x")
-    client, reason = build_llm_client(st, _settings())
-    assert client is None
-    assert reason == "no_key"
+    sel = build_llm_client(st, _settings())
+    assert sel.client is None
+    assert sel.reason == "no_key"
+    assert sel.source is None
+
+
+def test_build_client_platform(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+    s = _settings(platform_llm_api_key="sk-platform", platform_llm_model="gpt-4o")
+    st.add_tokens(1000)  # ненулевой баланс
+    sel = build_llm_client(st, s)
+    assert sel.reason == "ok"
+    assert sel.source == "platform"
+    assert sel.client is not None
+    assert sel.client.provider == "openai"
+    assert sel.client.model == "gpt-4o"
+    assert sel.client.api_key == "sk-platform"
+
+
+def test_build_client_platform_no_tokens(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+    s = _settings(platform_llm_api_key="sk-platform", platform_llm_model="gpt-4o")
+    # баланс 0 -> no_tokens
+    sel = build_llm_client(st, s)
+    assert sel.client is None
+    assert sel.reason == "no_tokens"
+    assert sel.source is None
+
+
+def test_build_client_byo_priority(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+    s = _settings(platform_llm_api_key="sk-platform", platform_llm_model="gpt-4o")
+    save_settings(st, s, provider="anthropic", model="claude", api_key="sk-byo")
+    st.add_tokens(1000)
+    sel = build_llm_client(st, s)
+    assert sel.reason == "ok"
+    assert sel.source == "byo"  # BYO имеет приоритет над платформой
+    assert sel.client is not None
+    assert sel.client.provider == "anthropic"
+    assert sel.client.api_key == "sk-byo"
+
+
+def test_build_client_corrupted_key_falls_back_to_platform(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+    other = Fernet.generate_key().decode()
+    save_settings(st, _settings(fernet_key=other), provider="openai", model="m",
+                  api_key="sk-x")
+    s = _settings(platform_llm_api_key="sk-platform", platform_llm_model="gpt-4o")
+    st.add_tokens(1000)
+    sel = build_llm_client(st, s)
+    assert sel.reason == "ok"
+    assert sel.source == "platform"  # повреждённый BYO -> fallback на платформу
+    assert sel.client is not None
+    assert sel.client.api_key == "sk-platform"
+
+
+def test_deduct_balance(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+
+    class FakeLLM:
+        total_tokens = 100
+
+    st.add_tokens(1000)
+    assert deduct_balance(st, FakeLLM()) == 900
+    assert st.load_token_balance() == 900
+
+
+def test_deduct_balance_floor_zero(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+
+    class FakeLLM:
+        total_tokens = 5000
+
+    st.add_tokens(1000)
+    assert deduct_balance(st, FakeLLM()) == 0  # floor 0
+    assert st.load_token_balance() == 0
+
+
+def test_deduct_balance_no_tokens(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+
+    class EmptyLLM:
+        pass
+
+    st.add_tokens(500)
+    assert deduct_balance(st, EmptyLLM()) == 500  # без токенов — баланс не тронут
+    assert st.load_token_balance() == 500
+
+
+def test_public_view_platform(pg_engine: Engine) -> None:
+    st = _storage(pg_engine, _uid())
+    s = _settings(platform_llm_api_key="sk-platform", platform_llm_model="gpt-4o")
+    st.add_tokens(500)
+    v = public_view(st, s)
+    assert v["has_key"] is False
+    assert v["deterministic"] is False
+    assert v["deterministic_reason"] is None
+    assert v["source"] == "platform"
+    assert v["platform_available"] is True
+    assert v["token_balance"] == 500
 
 
 def test_record_cycle_usage(pg_engine: Engine) -> None:

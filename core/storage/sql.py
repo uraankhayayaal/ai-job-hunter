@@ -36,6 +36,7 @@ from core.sql_schema import (
     resumes_history,
     state,
     subscription,
+    token_balance,
     user_llm,
     user_settings,
     vacancies,
@@ -578,6 +579,62 @@ class SqlStorage(Storage):
                     .values(**values)
                 )
 
+    # --- баланс токенов LLM (этап 9, инкремент 2) ---
+    def load_token_balance(self) -> int:
+        """Баланс токенов LLM пользователя (0, если нет записи)."""
+        with self.engine.connect() as conn:
+            tokens = conn.execute(
+                select(token_balance.c.tokens).where(
+                    token_balance.c.user_id == self.user_id
+                )
+            ).scalar_one_or_none()
+        return int(tokens or 0)
+
+    def add_tokens(self, n: int) -> int:
+        """Начислить токены на баланс; вернуть новый остаток."""
+        if n <= 0:
+            return self.load_token_balance()
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(token_balance.c.tokens).where(
+                    token_balance.c.user_id == self.user_id
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                conn.execute(
+                    insert(token_balance).values(user_id=self.user_id, tokens=n)
+                )
+            else:
+                conn.execute(
+                    update(token_balance)
+                    .where(token_balance.c.user_id == self.user_id)
+                    .values(tokens=int(existing) + n)
+                )
+        return self.load_token_balance()
+
+    def deduct_tokens(self, n: int) -> int:
+        """Списать токены с баланса (floor 0); вернуть новый остаток."""
+        if n <= 0:
+            return self.load_token_balance()
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(token_balance.c.tokens).where(
+                    token_balance.c.user_id == self.user_id
+                )
+            ).scalar_one_or_none()
+            new = max(0, int(existing or 0) - n)
+            if existing is None:
+                conn.execute(
+                    insert(token_balance).values(user_id=self.user_id, tokens=new)
+                )
+            else:
+                conn.execute(
+                    update(token_balance)
+                    .where(token_balance.c.user_id == self.user_id)
+                    .values(tokens=new)
+                )
+        return self.load_token_balance()
+
     def count_resumes(self) -> int:
         """Число слотов резюме пользователя."""
         with self.engine.connect() as conn:
@@ -619,6 +676,7 @@ class SqlStorage(Storage):
             "cycles": self.count_cycles(),
             "applications": self.count_applications(),
             "llm_tokens": self.total_llm_tokens(),
+            "token_balance": self.load_token_balance(),
         }
 
     # ------------------------------------------------------------- утилиты

@@ -1,14 +1,16 @@
-"""LLM Gateway (BYO): per-user провайдер, Fernet-шифрование, лимиты, fallback.
+"""LLM Gateway: BYO (per-user провайдер) + дефолтная модель платформы, лимиты, баланс.
 
-У платформы нет ключей: без ключа пользователя цикл идёт в детерминированном
-режиме (llm=None). Ключ шифруется Fernet и нигде не логируется.
+Приоритет: BYO-ключ пользователя (user_llm, Fernet) > дефолтная модель
+платформы (ключ из env, токены списываются с token_balance). Без доступной
+модели цикл идёт в детерминированном режиме (llm=None). Ключи не логируются.
 
 Функции принимают SqlStorage (core) + Settings (конфиг бэкенда): доменные
-данные — через core/storage, а шифрование/сборка клиента/лимиты — здесь.
+данные — через core/storage, а шифрование/сборка клиента/лимиты/баланс — здесь.
 """
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -27,6 +29,19 @@ PROVIDERS: tuple[str, ...] = ("openai", "anthropic")
 
 class LLMConfigError(Exception):
     """Некорректные настройки LLM (провайдер, отсутствие Fernet-ключа)."""
+
+
+@dataclass(frozen=True)
+class LLMSelection:
+    """Результат выбора LLM: клиент + причина + источник.
+
+    reason: "ok" | "no_key" | "token_limit" | "no_tokens".
+    source: "byo" | "platform" | None (None, если клиента нет).
+    """
+
+    client: LLMClient | None
+    reason: str
+    source: str | None
 
 
 def _today() -> date:
@@ -73,17 +88,12 @@ def clear_settings(storage: SqlStorage) -> None:
 
 
 def public_view(storage: SqlStorage, settings: Settings) -> dict[str, Any]:
-    """Настройки для API (без ключа) + индикатор детерминированного режима."""
+    """Настройки для API (без ключа) + источник LLM (BYO/платформа/детерминированный)."""
     row = storage.load_llm_settings()
     has_key = bool(row and row["api_key_encrypted"])
     used = storage.load_llm_usage(_today())
     limit = settings.llm_daily_token_limit
-    if not has_key:
-        reason = "no_key"
-    elif limit > 0 and used >= limit:
-        reason = "token_limit"
-    else:
-        reason = None
+    sel = build_llm_client(storage, settings)
     return {
         "provider": (row or {}).get("provider") or "openai",
         "base_url": (row or {}).get("base_url"),
@@ -91,41 +101,64 @@ def public_view(storage: SqlStorage, settings: Settings) -> dict[str, Any]:
         "has_key": has_key,
         "tokens_used_today": used,
         "daily_token_limit": limit,
-        "deterministic": reason is not None,
-        "deterministic_reason": reason,
+        "platform_available": bool(settings.platform_llm_api_key),
+        "token_balance": storage.load_token_balance(),
+        "source": sel.source,
+        "deterministic": sel.client is None,
+        "deterministic_reason": sel.reason if sel.client is None else None,
     }
 
 
 # ------------------------------------------------------------- клиент
-def build_llm_client(
-    storage: SqlStorage, settings: Settings
-) -> tuple[LLMClient | None, str]:
-    """Собрать LLM-клиент пользователя. Возвращает (client, reason).
+def build_llm_client(storage: SqlStorage, settings: Settings) -> LLMSelection:
+    """Собрать LLM-клиент. Приоритет: BYO-ключ > дефолтная модель платформы.
 
-    reason: "ok" | "no_key" | "token_limit".
+    Дневной лимит токенов действует для обоих источников. Дефолтная модель
+    платформы требует ненулевой баланс токенов.
     """
-    row = storage.load_llm_settings()
-    if row is None or not row["api_key_encrypted"]:
-        return None, "no_key"
     limit = settings.llm_daily_token_limit
     if limit > 0 and storage.load_llm_usage(_today()) >= limit:
-        return None, "token_limit"
-    try:
-        key = decrypt_key(row["api_key_encrypted"], settings.fernet_key)
-    except CryptoError as e:
-        logger.error(
-            "не удалось расшифровать ключ LLM (user %s): %s", storage.user_id, e
-        )
-        return None, "no_key"
-    return (
-        LLMClient(
-            provider=row["provider"],
-            base_url=row["base_url"] or None,
-            api_key=key,
-            model=row["model"] or None,
-        ),
-        "ok",
-    )
+        return LLMSelection(client=None, reason="token_limit", source=None)
+
+    # BYO (ключ пользователя) — приоритет
+    row = storage.load_llm_settings()
+    if row is not None and row["api_key_encrypted"]:
+        try:
+            key = decrypt_key(row["api_key_encrypted"], settings.fernet_key)
+        except CryptoError as e:
+            logger.error(
+                "не удалось расшифровать ключ LLM (user %s): %s",
+                storage.user_id,
+                e,
+            )
+        else:
+            return LLMSelection(
+                client=LLMClient(
+                    provider=row["provider"],
+                    base_url=row["base_url"] or None,
+                    api_key=key,
+                    model=row["model"] or None,
+                ),
+                reason="ok",
+                source="byo",
+            )
+
+    # Дефолтная модель платформы (ключ из env, токены с баланса)
+    if settings.platform_llm_api_key:
+        if storage.load_token_balance() > 0:
+            return LLMSelection(
+                client=LLMClient(
+                    provider=settings.platform_llm_provider,
+                    base_url=settings.platform_llm_base_url or None,
+                    api_key=settings.platform_llm_api_key,
+                    model=settings.platform_llm_model or None,
+                ),
+                reason="ok",
+                source="platform",
+            )
+        return LLMSelection(client=None, reason="no_tokens", source=None)
+
+    return LLMSelection(client=None, reason="no_key", source=None)
 
 
 # ------------------------------------------------------------- учёт токенов
@@ -135,6 +168,14 @@ def record_cycle_usage(storage: SqlStorage, llm: object) -> int:
     if not isinstance(tokens, int) or tokens <= 0:
         return 0
     return storage.add_llm_usage(_today(), tokens)
+
+
+def deduct_balance(storage: SqlStorage, llm: object) -> int:
+    """Списать токены цикла (llm.total_tokens) с баланса; вернуть остаток."""
+    tokens = getattr(llm, "total_tokens", 0) or 0
+    if not isinstance(tokens, int) or tokens <= 0:
+        return storage.load_token_balance()
+    return storage.deduct_tokens(tokens)
 
 
 def usage_today(storage: SqlStorage) -> int:

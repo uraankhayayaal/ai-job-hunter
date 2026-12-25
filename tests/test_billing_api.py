@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
 from backend.app.billing_service import activate_pro
+from backend.app.config import get_settings
 from backend.app.main import app
 from backend.app.models import Base
 from backend.app.ratelimit import reset_auth_limiter
@@ -168,8 +169,36 @@ def test_usage(client, engine):
     assert body["cycles"] == 0
     assert body["applications"] == 0
     assert body["llm_tokens"] == 0
+    assert body["token_balance"] == get_settings().trial_token_grant
     assert body["max_resumes"] == 1
     assert body["active"] is True
+
+
+# ------------------------------------------------------------------ token grants
+def test_trial_grants_tokens(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    assert st.load_token_balance() == get_settings().trial_token_grant
+
+
+def test_pro_grants_tokens(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()  # trial-начисление
+    activate_pro(st)
+    after = st.load_token_balance()
+    assert after == before + get_settings().pro_token_grant
+
+
+def test_pro_grant_idempotent(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    before = st.load_token_balance()  # trial-начисление
+    activate_pro(st)
+    mid = st.load_token_balance()
+    assert mid == before + get_settings().pro_token_grant
+    activate_pro(st)  # повторная активация — токены не дублируются
+    assert st.load_token_balance() == mid
 
 
 # ------------------------------------------------------------------ subscribe

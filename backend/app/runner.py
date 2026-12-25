@@ -29,11 +29,13 @@ CycleFn = Callable[[int, dict, Engine, OnStep], Any]
 
 
 def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep) -> dict:
-    """Реальный цикл: Workspace + SqlStorage (shared engine) + HHSource + per-user LLM (BYO).
+    """Реальный цикл: Workspace + SqlStorage (shared engine) + HHSource + LLM (BYO/платформа).
 
-    LLM берётся из настроек пользователя (user_llm, Fernet); без ключа или при
-    превышении дневного лимита токенов — детерминированный режим (llm=None).
-    После цикла токены записываются в llm_usage.
+    LLM: приоритет BYO-ключ пользователя (user_llm, Fernet) > дефолтная модель
+    платформы (ключ из env, токены с баланса). Без доступной модели или при
+    превышении дневного лимита — детерминированный режим (llm=None). После цикла
+    токены записываются в llm_usage; при использовании модели платформы —
+    списываются с баланса (token_balance).
 
     Подключение hh.ru (промежуточный вариант): resumes (hash на слот) и cdp_url
     берутся из hh_gateway (общий CDP-браузер, единый контекст); per-user
@@ -41,7 +43,11 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     """
     from backend.app.config import get_settings
     from backend.app.hh_gateway import build_sources
-    from backend.app.llm_gateway import build_llm_client, record_cycle_usage
+    from backend.app.llm_gateway import (
+        build_llm_client,
+        deduct_balance,
+        record_cycle_usage,
+    )
     from core.storage.sql import SqlStorage
     from core.workspace import Workspace
 
@@ -51,11 +57,12 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
         storage = SqlStorage(ws, engine=engine)
         # активные источники пользователя (hh + habr + getmatch) — из hh_gateway (шов для этапа 4)
         sources = build_sources(storage, settings, config=ws.config)
-        llm, reason = build_llm_client(storage, settings)
+        sel = build_llm_client(storage, settings)
+        llm = sel.client
         if llm is None:
             logger.info(
                 "пользователь %s: LLM отключён (%s) — детерминированный режим",
-                user_id, reason,
+                user_id, sel.reason,
             )
         resumes = params.get("resumes")
         top = params.get("top")
@@ -70,6 +77,8 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
         )
         if llm is not None:
             record_cycle_usage(storage, llm)
+            if sel.source == "platform":
+                deduct_balance(storage, llm)
         return report
     finally:
         ws.close()

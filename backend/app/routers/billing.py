@@ -56,6 +56,7 @@ def _subscription_view(storage: SqlStorage, now: datetime) -> dict:
         "active": subscription_active(sub, now),
         "max_resumes": limits.max_resumes,
         "resume_count": storage.count_resumes(),
+        "token_balance": storage.load_token_balance(),
     }
 
 
