@@ -10,6 +10,7 @@
 > Инкремент 6 (open-core / self-host): готово — флаг `BILLING_ENABLED` (self-host: безлимит, шлюз выключен), обход лимитов (`backend/app/limits.py`), billing-роутер адаптирован (синтетическая pro-подписка, пустые пакеты, 503 на subscribe/topup/webhook), фронтенд «Self-host» (бейдж, ∞ резюме, без Pro/топ-апов), `LICENSE` (MIT) + проприетарные маркеры в billing-файлах, `.env.selfhost.example` + `docs/selfhost.md`, тесты self-host/SaaS
 > Инкремент 7 (мониторинг и алерты): готово — таблица `system_events` (миграция 0013) + `core/metrics.py` (MetricsStore: record/summary/recent/count_in_window, source_from_error), захуки `runner.py` (captcha/source_error/job_done/job_failed → метрики + алерты), `backend/app/alerting.py` (AlertService: пороги + кулдаун, каналы telegram/email, build_senders), публичный роутер `/monitoring/{status,metrics,events}` (без авторизации), статус-страница `/status` (frontend, автообновление 30 c), настройки `alerts_*` в `.env.example`/`.env.selfhost.example`, тесты (test_metrics, test_alerting, test_monitoring_api, frontend status)
 > Инкремент 8 (бэкапы/DR): готово — `core/backup.py` (manifest sha256/size, verify, prune_old, tar профиля, pg_dump/pg_restore direct и docker-режимы, атомарный create_backup, restore с верификацией), `infra/scripts/backup.py` (CLI backup/restore/verify, `--keep`, env POSTGRES_*/BROWSER_PROFILE_DIR/BACKUP_PG_CONTAINER), `tests/test_backup.py` (22 теста, включая интеграционный Postgres round-trip: dump → drop → restore → проверка строк), доки (`docs/selfhost.md` «Бэкапы и восстановление (DR)», `docs/architecture.md` §13)
+> Инкремент 9 (горизонтальные воркеры): готово — `RUNNER_MODE=process|celery` (config), общая логика исполнения `runner.py::execute_job` (in-process раннер + Celery-задача `tasks.py::run_job`), `celery_app.py` (broker=Redis), `events_bus.py` (NullBus/RedisEventBus, канал `job_events`, nudge-паттерн: Postgres — источник истины, pub/sub — только будит SSE; сбой шины → fallback в опрос БД), SSE-эндпоинт с шиной + fallback, `entrypoint.sh` (`CELERY_WORKER=1` → celery worker без alembic), compose-сервис `worker` (стартует после healthy api), `WORKER_CONCURRENCY`, `tests/test_worker.py` (14 тестов: execute_job, dispatch, eager-задача, шины, SSE), доки (`.env*.example`, `docs/architecture.md` §14, `docs/selfhost.md`)
 
 ## Цель
 
@@ -38,7 +39,7 @@
 - [x] Алерты (telegram/email), статус-страницы — `AlertService` (пороги + кулдаун, каналы telegram/email) + публичная `/status` (автообновление 30 c)
 
 ### 4. Масштабирование и надёжность
-- [ ] Горизонтальные воркеры (очередь Redis, SSE через pub/sub)
+- [x] Горизонтальные воркеры (очередь Redis, SSE через pub/sub) (инкремент 9) — `RUNNER_MODE=process|celery`; общая логика `runner.py::execute_job` (in-process + Celery-задача `tasks.py::run_job`, broker=Redis); `events_bus.py` (NullBus/RedisEventBus, канал `job_events`, nudge-паттерн: Postgres — источник истины, pub/sub будит SSE, сбой шины → fallback в опрос БД); compose-сервис `worker` (`CELERY_WORKER=1`, стартует после healthy api); `tests/test_worker.py` (14 тестов)
 - [x] Бэкапы, DR, восстановление (инкремент 8) — `core/backup.py` + `infra/scripts/backup.py` (Postgres `pg_dump -Fc` + профиль браузера tar.gz, manifest/sha256, `--keep`, restore с верификацией; восстановление проверено тестами)
 - [ ] 152-ФЗ: хостинг в РФ, согласие, удаление данных по запросу
 
@@ -51,6 +52,7 @@
 - [ ] Self-host-установка с чистого сервера < 1 часа
 - [x] Мониторинг: частота капч/ошибки пула видны (`/status`, `/monitoring/*`), алерты срабатывают (тесты AlertService)
 - [x] Восстановление из бэкапа проверено — `tests/test_backup.py::test_postgres_backup_restore_roundtrip` (dump → DROP DATABASE → restore → проверка строк)
+- [x] Горизонтальные воркеры: `RUNNER_MODE=celery` — джобы исполняет отдельный worker (очередь Redis), SSE получает события через pub/sub (nudge) с fallback в опрос БД, double-execution исключён (conditional UPDATE) — `tests/test_worker.py`
 
 ## Риски и заметки
 - Биллинг: RU (ЮKassa), только РФ.

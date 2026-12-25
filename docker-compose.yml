@@ -79,6 +79,45 @@ services:
       start_period: 30s
     restart: unless-stopped
 
+  # Celery-воркер (этап 9, инкремент 9): исполнение джобов в отдельном
+  # процессе (RUNNER_MODE=celery). При RUNNER_MODE=process (дефолт) воркер
+  # простаивает (джобы исполняются в процессах API) — можно не поднимать.
+  # Миграции схемы делает api (worker стартует после healthy api).
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: ${API_IMAGE:-ai-job-hunter-api:local}
+    env_file:
+      - path: ${ENV_FILE:-.env.dev}
+        required: false
+    environment:
+      ENV: ${ENV:-dev}
+      TZ: Europe/Moscow
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      CELERY_WORKER: "1"
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-1}
+      # host-сеть: pg/redis достижимы только через localhost
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      POSTGRES_USER: ${POSTGRES_USER:-jobhunter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-jobhunter}
+      POSTGRES_DB: ${POSTGRES_DB:-jobhunter}
+      REDIS_HOST: localhost
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      JWT_SECRET: ${JWT_SECRET:-}
+      FERNET_KEY: ${FERNET_KEY:-}
+      BROWSER_CDP_URL: ${BROWSER_CDP_URL:-http://127.0.0.1:9222}
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
   web:
     build:
       context: frontend

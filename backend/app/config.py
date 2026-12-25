@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     def redis_url(self) -> str:
         return f"redis://{self.redis_host}:{self.redis_port}/0"
 
+    # --- Выполнение джобов (этап 9, инкремент 9): process — in-process раннер
+    # (джобы исполняются в процессах API, по умолчанию: self-host/dev);
+    # celery — джобы исполняет Celery-воркер (очередь Redis, горизонтальное
+    # масштабирование; SSE — pub/sub + фолбэк в опрос БД).
+    runner_mode: Literal["process", "celery"] = "process"
+
     # --- секреты (обязательные в prod; генерация — infra/scripts/gen_secrets.py)
     jwt_secret: str = Field(default="dev-only-secret-change-me")
     jwt_algorithm: str = "HS256"

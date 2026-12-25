@@ -41,9 +41,13 @@ Node.js 22+, аккаунт hh.ru.
    ```bash
    docker compose up -d
    ```
-   Сервисы: `web` (:3000), `api` (:8000), `postgres`, `redis`, `browser`
-   (Xvfb `:99` + x11vnc `:5901` + Chromium с CDP `:9222`). Проверка:
-   `docker compose ps` (healthy), `curl localhost:8000/healthz`.
+    Сервисы: `web` (:3000), `api` (:8000), `worker` (Celery-воркеры джобов),
+    `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с
+    CDP `:9222`). Проверка: `docker compose ps` (healthy),
+    `curl localhost:8000/healthz`. Режим исполнения джобов — `RUNNER_MODE`
+    в `.env.dev`: `process` (дефолт, джобы исполняет api, worker простаивает)
+    или `celery` (горизонтальные воркеры, очередь Redis; см.
+    `docs/architecture.md` §14).
 4. **Настройте Playwright MCP**: подключите к браузеру через
    `--cdp-endpoint http://localhost:9222` (не запускает свой; логин hh.ru
    сохраняется в профиле между сессиями).

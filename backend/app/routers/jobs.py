@@ -1,13 +1,17 @@
 """REST API: фоновые джобы (циклы) — запуск, список, SSE-прогресс, retry.
 
 Состояние — в Postgres (jobs/job_events) через core.jobs.JobStore (изоляция по
-user_id). Выполнение — in-process JobRunner (app.state.runner). SSE читает
-job_events; reconnect — по Last-Event-ID.
+user_id). Выполнение — in-process JobRunner (app.state.runner) или Celery-
+воркер (runner_mode=celery, этап 9 инкремент 9). SSE читает job_events;
+reconnect — по Last-Event-ID. В celery-режиме события дополнительно приходят
+nudge через шину (app.state.events_bus, Redis pub/sub) — без шины/при сбое
+SSE опрашивает БД (события не теряются).
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 
@@ -17,6 +21,7 @@ from fastapi.responses import StreamingResponse
 from backend.app.db import get_engine
 from backend.app.deps import get_current_user, get_user_storage
 from backend.app.errors import ApiError
+from backend.app.events_bus import EventSubscription
 from backend.app.limits import enforce_can_run_cycle
 from backend.app.models import User
 from backend.app.schemas.data import StartJobRequest
@@ -26,6 +31,8 @@ from core.jobs import (
     JobStore,
 )
 from core.storage.sql import SqlStorage
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -126,21 +133,48 @@ async def job_events(
     except ValueError:
         after_id = 0
 
+    # Шина событий (этап 9, инкремент 9): celery-режим — Redis pub/sub (nudge
+    # от воркера), process-режим — NullBus (опрос БД). Сбой шины — фолбэк в
+    # опрос; события не теряются (источник истины — job_events).
+    bus = getattr(request.app.state, "events_bus", None)
+    sub: EventSubscription | None = None
+    if bus is not None:
+        sub = bus.subscribe()
+        try:
+            await sub.start()
+        except Exception:  # noqa: BLE001 — шина не критична для SSE
+            logger.warning(
+                "SSE джоба %s: не удалось подписаться на шину — опрос БД",
+                job_id, exc_info=True,
+            )
+            await sub.close()
+            sub = None
+
     async def generate() -> AsyncIterator[str]:
         nonlocal after_id
-        while True:
-            if await request.is_disconnected():
-                break
-            events = store.get_events(job_id, after_id=after_id)
-            for ev in events:
-                after_id = ev["id"]
-                yield _format_sse(ev)
-                if ev["event_type"] in TERMINAL_EVENT_TYPES:
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                events = store.get_events(job_id, after_id=after_id)
+                for ev in events:
+                    after_id = ev["id"]
+                    yield _format_sse(ev)
+                    if ev["event_type"] in TERMINAL_EVENT_TYPES:
+                        return
+                cur = store.get_job(job_id)
+                if cur is not None and cur["status"] in TERMINAL_STATUSES and not events:
                     return
-            cur = store.get_job(job_id)
-            if cur is not None and cur["status"] in TERMINAL_STATUSES and not events:
-                return
-            await asyncio.sleep(_POLL_SECONDS)
+                if sub is not None:
+                    try:
+                        await sub.wait(job_id, _POLL_SECONDS)
+                    except Exception:  # noqa: BLE001 — фолбэк в опрос
+                        await asyncio.sleep(_POLL_SECONDS)
+                else:
+                    await asyncio.sleep(_POLL_SECONDS)
+        finally:
+            if sub is not None:
+                await sub.close()
 
     return StreamingResponse(
         generate(),

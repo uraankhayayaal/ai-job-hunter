@@ -5,6 +5,8 @@ JSON-логи настраиваются при импорте модуля (с�
 после собственного configure_logging, поэтому наша конфигурация применяется
 везде и перекрывает дефолт uvicorn.
 Этап 1 — скелет. Этап 3 — auth + REST API + job runner (in-process).
+Этап 9 инкремент 9 — runner_mode=celery: джобы исполняет Celery-воркер,
+SSE-события — шина (app.state.events_bus, Redis pub/sub + фолбэк в опрос БД).
 """
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -14,6 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.config import get_settings
 from backend.app.errors import register_error_handlers
+from backend.app.events_bus import EventBus, build_events_bus
 from backend.app.logging_config import configure_logging
 from backend.app.routers import (
     analytics,
@@ -36,7 +39,10 @@ from backend.app.runner import JobRunner
 configure_logging(get_settings().log_level)
 
 
-def create_app(runner: JobRunner | None = None) -> FastAPI:
+def create_app(
+    runner: JobRunner | None = None,
+    events_bus: EventBus | None = None,
+) -> FastAPI:
     app_settings = get_settings()
 
     @asynccontextmanager
@@ -47,6 +53,11 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
             from backend.app.db import get_engine
 
             app.state.runner = JobRunner(get_engine())
+        # Шина событий для SSE (этап 9, инкремент 9): celery-режим — Redis
+        # pub/sub, иначе — NullBus (опрос БД). Инжектится в тестах.
+        app.state.events_bus = (
+            events_bus if events_bus is not None else build_events_bus(app_settings)
+        )
         try:
             yield
         finally:

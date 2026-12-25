@@ -130,9 +130,9 @@ plug-in без изменения ядра.
   (`attempt < max_attempts`).
 - Apply внутри цикла не делается — отклики отдельный явный API (этап 3, Task 4).
 
-Точка роста (этап 9): вынос раннера в Celery-worker + очередь/pub-sub Redis
-для горизонтального масштабирования; схема `jobs`/`job_events` и SSE-контракт
-не меняются.
+Точка роста (этап 9) — реализована в инкременте 9: вынос раннера в
+Celery-worker + очередь/pub-sub Redis для горизонтального масштабирования
+(§14); схема `jobs`/`job_events` и SSE-контракт не меняются.
 
 ## 10. Что НЕ делаем (осознанно)
 
@@ -258,3 +258,43 @@ fastapi), CLI — `infra/scripts/backup.py` (`backup`/`restore`/`verify`).
   временная БД → таблица+строки → dump → `DROP DATABASE` → restore → проверка
   строк (direct-режим в CI, docker-режим локально, skip если ни того, ни
   другого).
+
+## 14. Горизонтальные воркеры (этап 9, инкремент 9)
+
+**Решение:** исполнение джобов вынесено из процесса api в Celery-воркеры
+(`RUNNER_MODE=celery`; дефолт — `process`, как раньше). Общая логика
+исполнения — `backend/app/runner.py::execute_job(engine, job_id, ...)` —
+вызывается и из in-process раннера (`JobRunner._run`), и из Celery-задачи
+(`backend/app/tasks.py::run_job`); `JobRunner.submit` в celery-режиме только
+диспетчеризует (`run_job.delay(job_id)`), исполнять джоб не берётся. Очередь
+— Redis (`broker=settings.redis_url`); воркер — отдельный compose-сервис
+`worker` (тот же образ, `CELERY_WORKER=1` → `entrypoint.sh` запускает
+`celery worker` без alembic; миграции делает только api, воркер стартует
+после healthy api).
+
+Обоснование:
+- Postgres — единственный источник истины: переходы статуса — conditional
+  UPDATE (`JobStore.transition`, `WHERE id AND status==current`), поэтому
+  double-execution при нескольких воркерах исключён: второй воркер не найдёт
+  джоб в `pending`. Схема `jobs`/`job_events` и SSE-контракт не меняются
+  (точка роста из §9).
+- SSE — nudge-паттерн: события пишет исполнитель в `job_events` (Postgres),
+  а шина (`backend/app/events_bus.py`, канал `job_events`, payload
+  `{"job_id": N}`) только будит SSE-обработчик — SSE перечитывает БД.
+  `process` → `NullBus` (SSE опрашивает БД с периодом `_POLL_SECONDS` = 1 c —
+  поведение как до инкремента); `celery` → `RedisEventBus` (pub/sub). Сбой
+  шины не роняет ни джоб (publish в try/except), ни SSE (fallback в опрос) —
+  события не теряются, они в БД.
+- publish — sync (redis-py) из исполнителя джоба; subscribe — async
+  (redis.asyncio) в SSE-генераторе: фоновый task читает `pubsub.listen()` в
+  `asyncio.Queue`, `wait(job_id, timeout)` — `wait_for(queue.get())` с
+  фильтрацией по job_id. Таймауты на publish (3 c): сбой Redis не блокирует
+  исполнителя джоба.
+
+Известные лимиты:
+- «Зависший» `running`: если воркер упадёт посреди джоба, джоб останется
+  `running` без исполнителя (stale-job reaper / heartbeat — future work).
+- Worker без healthcheck (celery не отдаёт HTTP): наблюдаемость — через
+  `/monitoring/*` (события джобов) и логи контейнера.
+- В `process`-режиме worker-сервис простаивает (в дефолтном compose всегда
+  поднят) — допустимо: ресурсов не потребляет, на процесс не влияет.
