@@ -9,6 +9,7 @@
 > Инкремент 5 (фискальные чеки 54-ФЗ): готово — чек на успешный платёж (webhook → ЮKassa Receipts API), таблица `receipts` (дедуп по payment_id, status pending/sent/failed), email покупателя из users, сбой чека не ломает обработку платежа
 > Инкремент 6 (open-core / self-host): готово — флаг `BILLING_ENABLED` (self-host: безлимит, шлюз выключен), обход лимитов (`backend/app/limits.py`), billing-роутер адаптирован (синтетическая pro-подписка, пустые пакеты, 503 на subscribe/topup/webhook), фронтенд «Self-host» (бейдж, ∞ резюме, без Pro/топ-апов), `LICENSE` (MIT) + проприетарные маркеры в billing-файлах, `.env.selfhost.example` + `docs/selfhost.md`, тесты self-host/SaaS
 > Инкремент 7 (мониторинг и алерты): готово — таблица `system_events` (миграция 0013) + `core/metrics.py` (MetricsStore: record/summary/recent/count_in_window, source_from_error), захуки `runner.py` (captcha/source_error/job_done/job_failed → метрики + алерты), `backend/app/alerting.py` (AlertService: пороги + кулдаун, каналы telegram/email, build_senders), публичный роутер `/monitoring/{status,metrics,events}` (без авторизации), статус-страница `/status` (frontend, автообновление 30 c), настройки `alerts_*` в `.env.example`/`.env.selfhost.example`, тесты (test_metrics, test_alerting, test_monitoring_api, frontend status)
+> Инкремент 8 (бэкапы/DR): готово — `core/backup.py` (manifest sha256/size, verify, prune_old, tar профиля, pg_dump/pg_restore direct и docker-режимы, атомарный create_backup, restore с верификацией), `infra/scripts/backup.py` (CLI backup/restore/verify, `--keep`, env POSTGRES_*/BROWSER_PROFILE_DIR/BACKUP_PG_CONTAINER), `tests/test_backup.py` (22 теста, включая интеграционный Postgres round-trip: dump → drop → restore → проверка строк), доки (`docs/selfhost.md` «Бэкапы и восстановление (DR)», `docs/architecture.md` §13)
 
 ## Цель
 
@@ -38,7 +39,7 @@
 
 ### 4. Масштабирование и надёжность
 - [ ] Горизонтальные воркеры (очередь Redis, SSE через pub/sub)
-- [ ] Бэкапы, DR, восстановление
+- [x] Бэкапы, DR, восстановление (инкремент 8) — `core/backup.py` + `infra/scripts/backup.py` (Postgres `pg_dump -Fc` + профиль браузера tar.gz, manifest/sha256, `--keep`, restore с верификацией; восстановление проверено тестами)
 - [ ] 152-ФЗ: хостинг в РФ, согласие, удаление данных по запросу
 
 ### 5. Плагинная фреймворк
@@ -49,7 +50,7 @@
 - [ ] Пользователь может оформить подписку и оплатить; лимиты по тарифу работают
 - [ ] Self-host-установка с чистого сервера < 1 часа
 - [x] Мониторинг: частота капч/ошибки пула видны (`/status`, `/monitoring/*`), алерты срабатывают (тесты AlertService)
-- [ ] Восстановление из бэкапа проверено
+- [x] Восстановление из бэкапа проверено — `tests/test_backup.py::test_postgres_backup_restore_roundtrip` (dump → DROP DATABASE → restore → проверка строк)
 
 ## Риски и заметки
 - Биллинг: RU (ЮKassa), только РФ.

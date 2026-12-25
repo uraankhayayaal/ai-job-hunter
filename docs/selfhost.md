@@ -83,6 +83,61 @@ BYO-LLM: пользователь задаёт свой провайдер/мо�
   Telegram и/или email. Включается `ALERTS_ENABLED=true` + заполнение
   `ALERTS_TELEGRAM_*` и/или `ALERTS_SMTP_*` (см. `.env.selfhost.example`).
 
+## Бэкапы и восстановление (DR)
+
+В бэкап входит (содержит персональные данные):
+
+- **Postgres** — `pg_dump -Fc` всей базы (пользователи, резюме, jobs, биллинг, события);
+- **профиль браузера** — `~/.pw-mcp-profile` (сессия hh.ru, cookie) как `browser.tar.gz`.
+
+Не входит: Redis (без персистентных данных — только будущие rate-limit счётчики),
+`.env`/секреты (управляются отдельно — `infra/scripts/gen_secrets.py`).
+
+### Создание бэкапа
+
+```bash
+python3 infra/scripts/backup.py backup --out /var/backups/hh --keep 7
+```
+
+- Каталог: `/var/backups/hh/backup-YYYYmmdd-HHMMSS/{postgres.dump, browser.tar.gz, manifest.json}`;
+  права 0700/0600.
+- `--keep 7` — хранить последние 7 бэкапов (старые удаляются).
+- Режим Postgres: если `pg_dump` на хосте — direct; иначе `docker exec` внутри
+  контейнера `ai-job-hunter-postgres-1` (переопределяется `BACKUP_PG_CONTAINER`).
+- Env: `POSTGRES_HOST/PORT/USER/PASSWORD/DB`, `BROWSER_PROFILE_DIR`
+  (по умолчанию `~/.pw-mcp-profile`).
+
+Cron (ежедневно в 03:00, хранение 7 дней):
+
+```cron
+0 3 * * * cd /path/to/ai-job-hunter && python3 infra/scripts/backup.py backup --out /var/backups/hh --keep 7 >> /var/log/hh-backup.log 2>&1
+```
+
+### Проверка целостности
+
+```bash
+python3 infra/scripts/backup.py verify --from /var/backups/hh/backup-YYYYmmdd-HHMMSS
+```
+
+(manifest + размер + sha256 каждого компонента; exit 1 = повреждён).
+
+### Восстановление
+
+1. Остановите стек: `docker compose down` (api/browser не должны писать в БД/профиль).
+2. Восстановите базу:
+   ```bash
+   python3 infra/scripts/backup.py restore --from /var/backups/hh/backup-... --components postgres
+   ```
+   (БД создаётся при отсутствии; `pg_restore --clean --if-exists`).
+3. При необходимости — профиль браузера:
+   ```bash
+   python3 infra/scripts/backup.py restore --from /var/backups/hh/backup-... --components browser
+   ```
+4. Поднимите стек: `docker compose up -d`.
+
+Перед восстановлением проверьте бэкап через `verify`. Компоненты восстанавливаются
+выборочно (`--components postgres,browser`); по умолчанию — все из manifest.
+
 ## Отличия от SaaS
 
 | | SaaS (`BILLING_ENABLED=true`) | Self-host (`BILLING_ENABLED=false`) |

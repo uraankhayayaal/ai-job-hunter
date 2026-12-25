@@ -232,3 +232,29 @@ Redis — интерфейс `BrowserPool` (`with_context`/`store_state`/`evict_
 `alert_sent`. `source` — источник (hh/habr/getmatch/unknown), извлекается из
 текста ошибки (`source_from_error`). Точка роста: вынос агрегации в отдельный
 процесс/материализованные представления при росте объёма событий.
+
+## 13. Бэкапы и DR (этап 9)
+
+**Решение:** логика бэкапа/восстановления — `core/backup.py` (чистая, без
+fastapi), CLI — `infra/scripts/backup.py` (`backup`/`restore`/`verify`).
+Компоненты: Postgres (`pg_dump -Fc`) и профиль браузера (tar.gz
+`~/.pw-mcp-profile`). Каталог бэкапа:
+`backup-YYYYmmdd-HHMMSS/{postgres.dump, browser.tar.gz, manifest.json}`
+(0700/0600 — содержит персональные данные).
+
+Обоснование:
+- `core/backup.py` типизирована и тестируема: manifest (sha256/size на
+  компонент), верификация перед восстановлением, `prune_old` (keep N),
+  атомарный `create_backup` (частичный каталог удаляется при сбое).
+- Два режима инструментов Postgres: direct (бинарники в PATH, пароль через
+  `PGPASSWORD`) и docker (`docker exec -i <container>`; внутри контейнера
+  сервер всегда `localhost:5432`) — работает и на хосте без `pg_dump`, и в CI
+  (ubuntu-latest имеет `pg_dump`).
+- `restore_postgres`: создание БД при отсутствии + `pg_restore --clean
+  --if-exists`; exit 1 без `ERROR:` в stderr терпим (предупреждения).
+- Redis не бэкапится (без персистентных данных); `.env`/секреты не входят в
+  бэкап (управляются отдельно, `gen_secrets.py`).
+- Восстановление проверено интеграционным тестом (`tests/test_backup.py`):
+  временная БД → таблица+строки → dump → `DROP DATABASE` → restore → проверка
+  строк (direct-режим в CI, docker-режим локально, skip если ни того, ни
+  другого).
