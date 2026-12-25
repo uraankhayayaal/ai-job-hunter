@@ -4,6 +4,8 @@ import type {
   ApplicationUpdate,
   ApplyRequest,
   ApplyResult,
+  BillingSubscription,
+  BillingUsage,
   BoostResult,
   Cycle,
   Dashboard,
@@ -30,7 +32,10 @@ import type {
   SidecarSyncResult,
   StartJobRequest,
   StatsSummary,
+  SubscribeResult,
+  TokenPackage,
   TokenResponse,
+  TopupPayment,
   UserOut,
   Vacancy,
   VacancyUpdate,
@@ -255,6 +260,14 @@ export const api = {
   // cycles
   listCycles: () => apiGet<{ items: Cycle[] }>("/cycles"),
   currentCycle: () => apiGet<Cycle>("/cycles/current"),
+
+  // billing
+  getSubscription: () => apiGet<BillingSubscription>("/billing/subscription"),
+  getUsage: () => apiGet<BillingUsage>("/billing/usage"),
+  getPackages: () => apiGet<{ packages: TokenPackage[] }>("/billing/packages"),
+  subscribePro: () => apiPost<SubscribeResult>("/billing/subscribe"),
+  topupTokens: (packageId: string) =>
+    apiPost<TopupPayment>("/billing/topup", { package_id: packageId }),
 
   // hh.ru
   connectHH: (body: HHConnectRequest) => apiPost<HHConnectionView>("/hh/connection", body),

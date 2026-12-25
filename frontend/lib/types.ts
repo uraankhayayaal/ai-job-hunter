@@ -351,3 +351,50 @@ export interface SidecarSyncResult {
   saved: boolean;
   hh_session: string | null;
 }
+
+// ------------------------------------------------------------- billing
+export interface BillingSubscription {
+  tier: "trial" | "pro";
+  trial_started_at: string | null;
+  trial_ends_at: string | null;
+  pro_started_at: string | null;
+  pro_renews_at: string | null;
+  status: string;
+  active: boolean;
+  max_resumes: number;
+  resume_count: number;
+  token_balance: number;
+  pro_price_rub: number;
+}
+
+export interface BillingUsage {
+  resumes: number;
+  cycles: number;
+  applications: number;
+  llm_tokens: number;
+  token_balance: number;
+  max_resumes: number;
+  active: boolean;
+}
+
+export interface TokenPackage {
+  id: string;
+  tokens: number;
+  price_rub: number;
+}
+
+export interface BillingPayment {
+  payment_id: string;
+  amount_rub: number;
+  status: string;
+  confirmation_url: string | null;
+}
+
+export interface TopupPayment extends BillingPayment {
+  package_id: string;
+  tokens: number;
+}
+
+export type SubscribeResult =
+  | { already_pro: true; subscription: BillingSubscription }
+  | { already_pro?: false } & BillingPayment;

@@ -5,6 +5,7 @@
 > Инкремент 1 (ядро биллинга): готово — тарифы, подписка trial/pro, ЮKassa (платёж + webhook), метринг, enforcement лимитов
 > Инкремент 2 (дефолтная модель + баланс): готово — дефолтная модель платформы (BYO > платформа), баланс токенов (token_balance), начисление trial/pro, списание за цикл
 > Инкремент 3 (топ-апы токенов): готово — каталог пакетов (config), платёж за пакет (POST /billing/topup), webhook `token_topup` → add_tokens, идемпотентность webhook по payment_id (processed_payments)
+> Инкремент 4 (UI «Тариф и оплата»): готово — страница `/lk/billing` + `BillingPanel` (тариф/лимиты/баланс, покупка Pro и топ-апов → редирект в ЮKassa, автообновление после возврата), `pro_price_rub` в `/billing/subscription`, `billing_return_url` → `/lk/billing`
 
 ## Цель
 

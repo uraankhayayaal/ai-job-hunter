@@ -157,6 +157,7 @@ def test_subscription_trial_after_register(client, engine):
     assert body["active"] is True
     assert body["max_resumes"] == 1
     assert body["resume_count"] == 0
+    assert body["pro_price_rub"] == get_settings().pro_price_rub
 
 
 def test_subscription_unauthenticated(client):

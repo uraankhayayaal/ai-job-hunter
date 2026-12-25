@@ -11,6 +11,7 @@ const NAV = [
   { href: "/lk/vacancies", label: "Вакансии" },
   { href: "/lk/applications", label: "Отклики" },
   { href: "/lk/resumes", label: "Резюме" },
+  { href: "/lk/billing", label: "Тариф и оплата" },
   { href: "/lk/settings", label: "Настройки" },
 ];
 

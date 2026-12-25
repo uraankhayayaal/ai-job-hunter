@@ -63,7 +63,7 @@ def _require_configured(yk: YooKassaClient) -> None:
         )
 
 
-def _subscription_view(storage: SqlStorage, now: datetime) -> dict:
+def _subscription_view(storage: SqlStorage, now: datetime, settings: Settings) -> dict:
     sub = ensure_trial_subscription(storage, now)
     limits = get_tier(sub.get("tier"))
     return {
@@ -72,15 +72,17 @@ def _subscription_view(storage: SqlStorage, now: datetime) -> dict:
         "max_resumes": limits.max_resumes,
         "resume_count": storage.count_resumes(),
         "token_balance": storage.load_token_balance(),
+        "pro_price_rub": settings.pro_price_rub,
     }
 
 
 @router.get("/subscription")
 def get_subscription(
     storage: SqlStorage = Depends(get_user_storage),
+    settings: Settings = Depends(get_settings),
 ) -> dict:
     now = datetime.now(UTC)
-    return _subscription_view(storage, now)
+    return _subscription_view(storage, now, settings)
 
 
 @router.get("/usage")

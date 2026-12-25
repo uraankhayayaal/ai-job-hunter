@@ -106,7 +106,8 @@ class Settings(BaseSettings):
     yookassa_shop_id: str = ""
     yookassa_secret_key: str = ""
     yookassa_base_url: str = "https://api.yookassa.ru/v3"
-    billing_return_url: str = "http://localhost:3000/billing"
+    # URL возврата после оплаты (страница «Тариф и оплата» в ЛК).
+    billing_return_url: str = "http://localhost:3000/lk/billing"
     # Пакеты токенов LLM (топ-апы, этап 9 инкремент 3): цены — плейсхолдеры до
     # ценообразования (product_plan.md §5.1). Переопределение из env — JSON-массив
     # [{"id": "...", "tokens": N, "price_rub": M}, ...] (TOKEN_PACKAGES).
