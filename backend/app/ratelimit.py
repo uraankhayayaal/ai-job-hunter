@@ -43,16 +43,33 @@ class RateLimiter:
 # auth-эндпоинты: 20 запросов/мин на IP
 _auth_limiter = RateLimiter(max_requests=20, window_seconds=60)
 
+# privacy-аналитика (public): 30 событий/мин на IP — защита от спама
+_analytics_limiter = RateLimiter(max_requests=30, window_seconds=60)
+
 
 def reset_auth_limiter() -> None:
     """Сброс счётчиков (тесты/ротация)."""
     _auth_limiter.reset()
 
 
+def reset_analytics_limiter() -> None:
+    """Сброс счётчиков аналитики (тесты/ротация)."""
+    _analytics_limiter.reset()
+
+
 def rate_limit_auth(request: Request) -> None:
     """Зависимость для auth-роутов: 429 при превышении лимита."""
     key = request.client.host if request.client else "unknown"
     if not _auth_limiter.allow(key):
+        raise ApiError(
+            "rate_limited", "слишком много запросов", status.HTTP_429_TOO_MANY_REQUESTS
+        )
+
+
+def rate_limit_analytics(request: Request) -> None:
+    """Зависимость для public-аналитики: 429 при превышении лимита."""
+    key = request.client.host if request.client else "unknown"
+    if not _analytics_limiter.allow(key):
         raise ApiError(
             "rate_limited", "слишком много запросов", status.HTTP_429_TOO_MANY_REQUESTS
         )

@@ -228,6 +228,18 @@ user_settings = Table(
            server_default=func.now(), onupdate=func.now()),
 )
 
+# --- Privacy-аналитика (этап 6): self-hosted счётчик событий. Только
+# event_type + path — без IP, cookie, user_id (приватность по дизайну).
+analytics_events = Table(
+    "analytics_events", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("event_type", String(64), nullable=False),
+    Column("path", String(512), nullable=False, server_default=""),
+    Column("created_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now()),
+)
+Index("ix_analytics_events_created_at", analytics_events.c.created_at)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -244,4 +256,5 @@ __all__ = [
     "user_llm",
     "llm_usage",
     "user_settings",
+    "analytics_events",
 ]

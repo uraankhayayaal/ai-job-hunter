@@ -116,3 +116,10 @@ class LLMTestRequest(BaseModel):
     base_url: str | None = None
     model: str | None = None
     api_key: str | None = None
+
+
+class AnalyticsEventRequest(BaseModel):
+    """Privacy-событие (POST /analytics/event). Без PII: только тип + путь."""
+
+    event_type: str = Field(..., min_length=1, max_length=64)
+    path: str = Field("", max_length=512)

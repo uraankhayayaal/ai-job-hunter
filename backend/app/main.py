@@ -16,6 +16,7 @@ from backend.app.config import get_settings
 from backend.app.errors import register_error_handlers
 from backend.app.logging_config import configure_logging
 from backend.app.routers import (
+    analytics,
     applications,
     auth,
     cycles,
@@ -69,6 +70,7 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
     app.include_router(jobs.router)
     app.include_router(settings.router)
     app.include_router(hh.router)
+    app.include_router(analytics.router)
 
     @app.get("/healthz")
     def healthz() -> dict:
