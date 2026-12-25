@@ -67,6 +67,34 @@ class YooKassaClient:
             raise YooKassaError(f"ЮKassa create_payment: HTTP {resp.status_code}: {resp.text}")
         return resp.json()
 
+    def create_receipt(
+        self,
+        payment_id: str,
+        items: list[dict],
+        customer: dict | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict:
+        """Создать фискальный онлайн-чек (54-ФЗ) для успешного платежа.
+
+        `items` — позиции чека (name/price/quantity/vat_*); `customer` —
+        данные покупателя (email/phone) для отправки копии чека. Возвращает
+        объект чека (id, status, fiscal_document).
+        """
+        payload: dict = {
+            "items": items,
+            "payment": {"details": {"payment_id": payment_id}},
+        }
+        if customer:
+            payload["customer"] = customer
+        resp = self._client.post(
+            f"{self._base_url}/receipts/cashbox/{self._shop_id}/online",
+            json=payload,
+            headers=self._headers(idempotency_key),
+        )
+        if resp.status_code >= 400:
+            raise YooKassaError(f"ЮKassa create_receipt: HTTP {resp.status_code}: {resp.text}")
+        return resp.json()
+
     def verify_webhook(self, raw_body: bytes, signature: str) -> bool:
         """Проверить подпись webhook (X-Signature) по сырому телу запроса."""
         expected = base64.b64encode(

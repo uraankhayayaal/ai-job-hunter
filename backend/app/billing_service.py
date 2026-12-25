@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from backend.app.config import Settings, TokenPackage, get_settings
-from backend.app.yookassa import YooKassaClient
+from backend.app.yookassa import YooKassaClient, YooKassaError
 from core.billing import PRO, TRIAL, compute_trial_end
 from core.storage.sql import SqlStorage
 
@@ -66,7 +66,11 @@ def subscribe_pro(
     payment = yk.create_payment(
         amount_rub=settings.pro_price_rub,
         description="JobHunter Pro — подписка",
-        metadata={"user_id": storage.user_id, "purpose": "pro_subscription"},
+        metadata={
+            "user_id": storage.user_id,
+            "purpose": "pro_subscription",
+            "price_rub": settings.pro_price_rub,
+        },
         return_url=settings.billing_return_url,
     )
     confirmation = payment.get("confirmation") or {}
@@ -136,6 +140,7 @@ def subscribe_tokens(
             "purpose": "token_topup",
             "package_id": pkg.id,
             "tokens": pkg.tokens,
+            "price_rub": pkg.price_rub,
         },
         return_url=settings.billing_return_url,
     )
@@ -150,39 +155,134 @@ def subscribe_tokens(
     }
 
 
+# --- фискальные чеки (этап 9, инкремент 5): 54-ФЗ ---
+def _build_receipt_items(metadata: dict) -> list[dict]:
+    """Позиции чека из metadata платежа (name/price/quantity, vat=none).
+
+    Цена берётся из metadata (price_rub, зафиксированная при создании
+    платежа), а не из текущих настроек — чек отражает фактически
+    оплаченную сумму. Пустой список, если цель/цена неизвестны.
+    """
+    purpose = metadata.get("purpose")
+    raw_price = metadata.get("price_rub")
+    try:
+        price = int(raw_price) if raw_price is not None else 0
+    except (TypeError, ValueError):
+        price = 0
+    if price <= 0:
+        return []
+    if purpose == "pro_subscription":
+        name = "JobHunter Pro — подписка"
+    elif purpose == "token_topup":
+        name = f"JobHunter — токены LLM ({metadata.get('package_id', '')})"
+    else:
+        return []
+    return [
+        {
+            "name": name,
+            "price": {"value": f"{price:.2f}", "currency": "RUB"},
+            "quantity": {"value": "1.00"},
+            "vat_rate": "none",
+            "vat_payment": "none",
+        }
+    ]
+
+
+def create_receipt_for_payment(
+    storage: SqlStorage,
+    yk: YooKassaClient,
+    payment_id: str,
+    metadata: dict,
+    customer_email: str | None = None,
+) -> dict:
+    """Создать фискальный чек (54-ФЗ) для успешного платежа; идемпотентно.
+
+    Если чек уже отправлен (status=sent) — не создаём повторно. Ошибка
+    шлюза фиксируется в receipts (status=failed) и не ломает обработку
+    платежа (подписка/токены уже начислены).
+    """
+    existing = storage.load_receipt(payment_id)
+    if existing and existing.get("status") == "sent":
+        return {
+            "skipped": True,
+            "reason": "already_sent",
+            "receipt_id": existing.get("receipt_id"),
+        }
+    items = _build_receipt_items(metadata)
+    if not items:
+        return {"skipped": True, "reason": "no_items"}
+    customer = {"email": customer_email} if customer_email else None
+    try:
+        resp = yk.create_receipt(payment_id, items, customer)
+    except YooKassaError as e:
+        storage.save_receipt(payment_id, {"status": "failed", "error": str(e)})
+        return {"ok": False, "error": str(e)}
+    fd = resp.get("fiscal_document") or {}
+    storage.save_receipt(
+        payment_id,
+        {
+            "receipt_id": resp.get("id"),
+            "status": resp.get("status"),
+            "fiscal_number": fd.get("fiscal_number"),
+            "fiscal_date": _parse_iso_datetime(fd.get("fiscal_date")),
+            "iin": fd.get("iin"),
+            "fpr": fd.get("fpr"),
+        },
+    )
+    return {"ok": True, "receipt_id": resp.get("id"), "status": resp.get("status")}
+
+
+def _parse_iso_datetime(value: object) -> datetime | None:
+    """ISO-8601 строка шлюза → aware datetime (None, если не распарсить)."""
+    if isinstance(value, datetime):
+        return _ensure_aware(value)
+    if isinstance(value, str):
+        try:
+            return _ensure_aware(datetime.fromisoformat(value))
+        except ValueError:
+            return None
+    return None
+
+
 def handle_payment_succeeded(
     storage: SqlStorage,
     payment_id: str | None,
     metadata: dict,
     now: datetime | None = None,
     settings: Settings | None = None,
+    yk: YooKassaClient | None = None,
+    customer_email: str | None = None,
 ) -> dict:
     """Обработать успешный платёж (webhook): идемпотентно по payment_id.
 
     pro_subscription → activate_pro; token_topup → add_tokens (объём из
     metadata платежа). Повторная доставка того же события не начисляет
     повторно (дедуп processed_payments). Значения metadata ЮKassa приходят
-    строками — приводим к int defensively.
+    строками — приводим к int defensively. Если передан yk — создаёт
+    фискальный чек (54-ФЗ) после начисления.
     """
     settings = settings or get_settings()
-    if payment_id and storage.is_payment_processed(payment_id):
-        return {"skipped": True, "reason": "already_processed"}
     purpose = metadata.get("purpose")
-    if purpose == "pro_subscription":
-        activate_pro(storage, now=now, settings=settings)
-    elif purpose == "token_topup":
-        raw_tokens = metadata.get("tokens")
-        if isinstance(raw_tokens, int):
-            tokens = raw_tokens
-        elif isinstance(raw_tokens, str):
-            try:
-                tokens = int(raw_tokens)
-            except ValueError:
+    already = bool(payment_id and storage.is_payment_processed(payment_id))
+    if not already:
+        if purpose == "pro_subscription":
+            activate_pro(storage, now=now, settings=settings)
+        elif purpose == "token_topup":
+            raw_tokens = metadata.get("tokens")
+            if isinstance(raw_tokens, int):
+                tokens = raw_tokens
+            elif isinstance(raw_tokens, str):
+                try:
+                    tokens = int(raw_tokens)
+                except ValueError:
+                    tokens = 0
+            else:
                 tokens = 0
-        else:
-            tokens = 0
-        if tokens > 0:
-            storage.add_tokens(tokens)
-    if payment_id:
-        storage.mark_payment_processed(payment_id, str(purpose or ""))
-    return {"skipped": False, "purpose": purpose}
+            if tokens > 0:
+                storage.add_tokens(tokens)
+        if payment_id:
+            storage.mark_payment_processed(payment_id, str(purpose or ""))
+    receipt = None
+    if yk is not None and payment_id:
+        receipt = create_receipt_for_payment(storage, yk, payment_id, metadata, customer_email)
+    return {"skipped": already, "purpose": purpose, "receipt": receipt}

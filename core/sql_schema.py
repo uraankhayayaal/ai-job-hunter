@@ -281,6 +281,27 @@ processed_payments = Table(
            nullable=False, server_default=func.now()),
 )
 
+# --- Биллинг (этап 9, инкремент 5): фискальные чеки ЮKassa (54-ФЗ).
+# Один чек на payment_id (дедуп по нему, как у processed_payments). status —
+# статус чека ЮKassa (processing/sent/failed); fiscal_* — данные из
+# fiscal_document (номер/дата/FNS) для подтверждения и отчётности.
+receipts = Table(
+    "receipts", core_metadata,
+    Column("payment_id", String(64), primary_key=True),
+    Column("user_id", Integer(), nullable=False),
+    Column("receipt_id", String(64)),
+    Column("status", String(16), nullable=False, server_default="pending"),
+    Column("fiscal_number", String(64)),
+    Column("fiscal_date", DateTime(timezone=True)),
+    Column("iin", String(32)),
+    Column("fpr", String(64)),
+    Column("error", Text()),
+    Column("created_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now()),
+    Column("updated_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now(), onupdate=func.now()),
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -301,4 +322,5 @@ __all__ = [
     "subscription",
     "token_balance",
     "processed_payments",
+    "receipts",
 ]

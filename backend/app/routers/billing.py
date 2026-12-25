@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from backend.app.billing_service import (
     ensure_trial_subscription,
@@ -27,6 +28,7 @@ from backend.app.config import Settings, get_settings
 from backend.app.db import get_engine
 from backend.app.deps import get_user_storage
 from backend.app.errors import ApiError
+from backend.app.models import User
 from backend.app.yookassa import YooKassaClient, YooKassaError
 from core.billing import get_tier, subscription_active
 from core.storage.sql import SqlStorage
@@ -133,6 +135,12 @@ def topup(
         raise ApiError("billing_error", str(e), 502) from e
 
 
+def _get_user_email(user_id: int) -> str | None:
+    """Email пользователя (для чека 54-ФЗ); None, если пользователь не найден."""
+    with get_engine().connect() as conn:
+        return conn.execute(select(User.email).where(User.id == user_id)).scalar_one_or_none()
+
+
 @router.post("/webhook")
 async def webhook(
     request: Request,
@@ -153,5 +161,11 @@ async def webhook(
                 Workspace(user_id=int(user_id), db_url=settings.database_url),
                 engine=get_engine(),
             )
-            handle_payment_succeeded(storage, obj.get("id"), metadata)
+            handle_payment_succeeded(
+                storage,
+                obj.get("id"),
+                metadata,
+                yk=yk,
+                customer_email=_get_user_email(int(user_id)),
+            )
     return {"ok": True}

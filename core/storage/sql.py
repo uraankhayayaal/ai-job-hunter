@@ -33,6 +33,7 @@ from core.sql_schema import (
     llm_usage,
     processed_payments,
     profile,
+    receipts,
     resumes,
     resumes_history,
     state,
@@ -660,6 +661,45 @@ class SqlStorage(Storage):
                     insert(processed_payments).values(
                         payment_id=payment_id, user_id=self.user_id, purpose=purpose
                     )
+                )
+
+    # --- фискальные чеки (этап 9, инкремент 5): 54-ФЗ, дедуп по payment_id ---
+    def load_receipt(self, payment_id: str) -> dict | None:
+        """Чек по payment_id (dict полей таблицы) или None."""
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                select(receipts).where(receipts.c.payment_id == payment_id)
+            ).mappings().first()
+        return dict(row) if row else None
+
+    def save_receipt(self, payment_id: str, data: dict) -> None:
+        """Upsert чека (одна строка на payment_id; полный набор полей)."""
+        values = {
+            "receipt_id": data.get("receipt_id"),
+            "status": data.get("status") or "pending",
+            "fiscal_number": data.get("fiscal_number"),
+            "fiscal_date": data.get("fiscal_date"),
+            "iin": data.get("iin"),
+            "fpr": data.get("fpr"),
+            "error": data.get("error"),
+        }
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(receipts.c.payment_id).where(
+                    receipts.c.payment_id == payment_id
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                conn.execute(
+                    insert(receipts).values(
+                        payment_id=payment_id, user_id=self.user_id, **values
+                    )
+                )
+            else:
+                conn.execute(
+                    update(receipts)
+                    .where(receipts.c.payment_id == payment_id)
+                    .values(**values)
                 )
 
     def count_resumes(self) -> int:

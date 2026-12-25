@@ -51,26 +51,74 @@ def _email() -> str:
     return f"user_{uuid.uuid4().hex[:12]}@example.com"
 
 
+def _payment_response() -> dict:
+    return {
+        "id": "pay_mock_12345",
+        "status": "pending",
+        "amount": {"value": "990.00", "currency": "RUB"},
+        "confirmation": {
+            "type": "redirect",
+            "return_url": "https://example.com/return",
+        },
+    }
+
+
+def _receipt_response() -> dict:
+    return {
+        "id": "rcpt_mock_1",
+        "status": "sent",
+        "fiscal_document": {
+            "fiscal_number": "12345",
+            "fiscal_date": "2026-12-25T12:00:00+03:00",
+            "iin": "770829000000",
+            "fpr": "00000000000000000000000000",
+        },
+    }
+
+
 def _yookassa_handler(request: httpx.Request) -> httpx.Response:
     if request.url.path == "/v3/payments" and request.method == "POST":
-        return httpx.Response(
-            201,
-            json={
-                "id": "pay_mock_12345",
-                "status": "pending",
-                "amount": {"value": "990.00", "currency": "RUB"},
-                "confirmation": {
-                    "type": "redirect",
-                    "return_url": "https://example.com/return",
-                },
-            },
-        )
+        return httpx.Response(201, json=_payment_response())
+    if request.url.path.startswith("/v3/receipts") and request.method == "POST":
+        return httpx.Response(201, json=_receipt_response())
     return httpx.Response(404, json={"error": "not found"})
 
 
 def _mock_yk() -> YooKassaClient:
     transport = httpx.MockTransport(_yookassa_handler)
     return YooKassaClient(YK_SHOP, YK_SECRET, base_url=YK_BASE, client=httpx.Client(transport=transport))
+
+
+def _make_receipt_counter_handler(counter: list[dict], fail: bool = False):
+    """Мок ЮKassa с захватом запросов к чекам (идемпотентность/сбои)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v3/payments" and request.method == "POST":
+            return httpx.Response(201, json=_payment_response())
+        if request.url.path.startswith("/v3/receipts") and request.method == "POST":
+            counter.append(json.loads(request.content))
+            if fail:
+                return httpx.Response(500, json={"error": "fiscal service unavailable"})
+            return httpx.Response(201, json=_receipt_response())
+        return httpx.Response(404, json={"error": "not found"})
+
+    return handler
+
+
+def _mock_yk_counter(counter: list[dict], fail: bool = False) -> YooKassaClient:
+    transport = httpx.MockTransport(_make_receipt_counter_handler(counter, fail))
+    return YooKassaClient(YK_SHOP, YK_SECRET, base_url=YK_BASE, client=httpx.Client(transport=transport))
+
+
+def _make_override(counter: list[dict], fail: bool = False):
+    def override():
+        yk = _mock_yk_counter(counter, fail)
+        try:
+            yield yk
+        finally:
+            yk.close()
+
+    return override
 
 
 def _unconfigured_yk() -> YooKassaClient:
@@ -108,10 +156,12 @@ def engine():
     Base.metadata.create_all(eng)
     core_metadata.create_all(eng)
     yield eng
-    # Дедуп webhook глобальный (по payment_id) и персистентный между прогонами:
-    # чистим, чтобы фиксированные payment_id тестов не блокировали повторный запуск.
+    # Дедуп webhook (processed_payments) и чеки (receipts) глобальны (по
+    # payment_id) и персистентны между прогонами: чистим, чтобы фиксированные
+    # payment_id тестов не блокировали повторный запуск.
     with eng.begin() as conn:
         conn.execute(text("DELETE FROM processed_payments"))
+        conn.execute(text("DELETE FROM receipts"))
     eng.dispose()
 
 
@@ -293,19 +343,28 @@ def _webhook_body(user_id: int, payment_id: str = "pay_mock_12345") -> bytes:
         "object": {
             "id": payment_id,
             "status": "succeeded",
-            "metadata": {"user_id": user_id, "purpose": "pro_subscription"},
+            "metadata": {
+                "user_id": user_id,
+                "purpose": "pro_subscription",
+                "price_rub": get_settings().pro_price_rub,
+            },
         },
     }
     return json.dumps(payload).encode("utf-8")
 
 
-def _topup_webhook_body(user_id: int, payment_id: str, tokens: object) -> bytes:
+def _topup_webhook_body(
+    user_id: int, payment_id: str, tokens: object, price_rub: int | None = None
+) -> bytes:
+    metadata: dict = {"user_id": user_id, "purpose": "token_topup", "tokens": tokens}
+    if price_rub is not None:
+        metadata["price_rub"] = price_rub
     payload = {
         "event": "payment.succeeded",
         "object": {
             "id": payment_id,
             "status": "succeeded",
-            "metadata": {"user_id": user_id, "purpose": "token_topup", "tokens": tokens},
+            "metadata": metadata,
         },
     }
     return json.dumps(payload).encode("utf-8")
@@ -426,6 +485,94 @@ def test_webhook_topup_bad_tokens_ignored(client, engine):
     )
     assert r.status_code == 200, r.text
     assert st.load_token_balance() == before  # нечисловой объём — без начисления
+
+
+# ------------------------------------------------------------------ чеки (54-ФЗ)
+def test_webhook_creates_receipt(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    counter: list[dict] = []
+    app.dependency_overrides[get_yookassa] = _make_override(counter)
+    body = _webhook_body(user_id, payment_id="pay_receipt_1")
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 200, r.text
+    # Pro активирован
+    assert st.load_subscription().get("tier") == PRO
+    # Чек создан и сохранён (fiscal_document из шлюза)
+    receipt = st.load_receipt("pay_receipt_1")
+    assert receipt is not None
+    assert receipt["status"] == "sent"
+    assert receipt["receipt_id"] == "rcpt_mock_1"
+    assert receipt["fiscal_number"] == "12345"
+    # Один запрос к шлюзу; email покупателя и позиция Pro переданы
+    assert len(counter) == 1
+    assert counter[0]["customer"]["email"]
+    assert counter[0]["items"][0]["name"] == "JobHunter Pro — подписка"
+
+
+def test_webhook_receipt_idempotent(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    counter: list[dict] = []
+    app.dependency_overrides[get_yookassa] = _make_override(counter)
+    body = _webhook_body(user_id, payment_id="pay_receipt_idem_1")
+    for _ in range(2):  # повторная доставка того же события
+        r = client.post(
+            "/billing/webhook",
+            content=body,
+            headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+        )
+        assert r.status_code == 200, r.text
+    # Чек создан один раз (дедуп по status=sent)
+    assert len(counter) == 1
+    receipt = st.load_receipt("pay_receipt_idem_1")
+    assert receipt is not None
+    assert receipt["status"] == "sent"
+
+
+def test_webhook_receipt_failure_still_processes(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    counter: list[dict] = []
+    app.dependency_overrides[get_yookassa] = _make_override(counter, fail=True)
+    body = _webhook_body(user_id, payment_id="pay_receipt_fail_1")
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 200, r.text  # webhook не падает из-за сбоя чека
+    # Pro всё равно активирован
+    assert st.load_subscription().get("tier") == PRO
+    # Чек помечен failed (с ошибкой)
+    receipt = st.load_receipt("pay_receipt_fail_1")
+    assert receipt is not None
+    assert receipt["status"] == "failed"
+    assert receipt["error"]
+    assert len(counter) == 1
+
+
+def test_webhook_topup_receipt(client, engine):
+    tokens, user_id = _register(client)
+    st = _storage(user_id, engine)
+    counter: list[dict] = []
+    app.dependency_overrides[get_yookassa] = _make_override(counter)
+    body = _topup_webhook_body(user_id, "pay_topup_receipt_1", "500000", price_rub=990)
+    r = client.post(
+        "/billing/webhook",
+        content=body,
+        headers={"Content-Type": "application/json", "X-Signature": _sign(body)},
+    )
+    assert r.status_code == 200, r.text
+    receipt = st.load_receipt("pay_topup_receipt_1")
+    assert receipt is not None
+    assert receipt["status"] == "sent"
+    # Позиция чека — пакет токенов
+    assert "токены" in counter[0]["items"][0]["name"].lower()
 
 
 # ------------------------------------------------------------------ enforcement
