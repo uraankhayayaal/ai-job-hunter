@@ -1,5 +1,6 @@
 "use client";
 
+import { SettingsAccount } from "@/components/settings-account";
 import { SettingsHH } from "@/components/settings-hh";
 import { SettingsLLM } from "@/components/settings-llm";
 import { SettingsPrefs } from "@/components/settings-prefs";
@@ -16,6 +17,7 @@ export default function SettingsPage() {
         <SettingsLLM />
         <SettingsPrefs />
         <SettingsProfile />
+        <SettingsAccount />
       </div>
     </>
   );

@@ -188,11 +188,12 @@ function qs(params: Record<string, string | number | boolean | undefined | null>
 // ------------------------------------------------------------- эндпоинты
 export const api = {
   // auth
-  register: (email: string, password: string) =>
-    apiPost<TokenResponse>("/auth/register", { email, password }),
+  register: (email: string, password: string, consent: boolean) =>
+    apiPost<TokenResponse>("/auth/register", { email, password, consent }),
   login: (email: string, password: string) =>
     apiPost<TokenResponse>("/auth/login", { email, password }),
   me: () => apiGet<UserOut>("/auth/me"),
+  deleteAccount: () => apiDelete<void>("/auth/account"),
 
   // dashboard
   dashboard: () => apiGet<Dashboard>("/dashboard"),

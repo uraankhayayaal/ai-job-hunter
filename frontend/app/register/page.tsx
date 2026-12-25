@@ -12,6 +12,7 @@ export default function RegisterPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
+  const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -25,10 +26,14 @@ export default function RegisterPage() {
       setError("Пароль — минимум 8 символов");
       return;
     }
+    if (!consent) {
+      setError("Необходимо согласие на обработку персональных данных");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await register(email, password);
+      await register(email, password, consent);
       router.replace("/onboarding");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Не удалось зарегистрироваться");
@@ -77,6 +82,20 @@ export default function RegisterPage() {
             onChange={(e) => setPassword2(e.target.value)}
             required
           />
+        </div>
+        <div className="field">
+          <label className="consent-label" htmlFor="consent">
+            <input
+              id="consent"
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => setConsent(e.target.checked)}
+            />
+            <span>
+              Принимаю <Link href="/tos">условия использования</Link> и даю согласие на
+              обработку персональных данных (152-ФЗ)
+            </span>
+          </label>
         </div>
         <button className="btn btn-primary btn-block" disabled={busy}>
           {busy ? "Создаём…" : "Зарегистрироваться"}

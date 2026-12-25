@@ -4,10 +4,13 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.account_service import delete_account_data
 from backend.app.billing_service import ensure_trial_subscription
 from backend.app.config import get_settings
 from backend.app.db import get_engine, get_session
@@ -53,7 +56,14 @@ def register(body: RegisterRequest, session: Session = Depends(get_session)) -> 
     existing = session.execute(select(User).where(User.email == body.email)).scalar_one_or_none()
     if existing is not None:
         raise ApiError("email_taken", "email уже зарегистрирован", status.HTTP_409_CONFLICT)
-    user = User(email=body.email, password_hash=hash_password(body.password), role="developer")
+    settings = get_settings()
+    user = User(
+        email=body.email,
+        password_hash=hash_password(body.password),
+        role="developer",
+        consent_at=datetime.now(UTC),
+        consent_tos_version=settings.tos_version,
+    )
     session.add(user)
     session.flush()
     session.refresh(user)
@@ -104,4 +114,26 @@ def refresh(body: RefreshRequest, session: Session = Depends(get_session)) -> To
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)) -> UserOut:
-    return UserOut(id=user.id, email=user.email, role=user.role, created_at=user.created_at)
+    return UserOut(
+        id=user.id,
+        email=user.email,
+        role=user.role,
+        created_at=user.created_at,
+        consent_at=user.consent_at,
+        consent_tos_version=user.consent_tos_version,
+    )
+
+
+@router.delete("/account", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    user: User = Depends(get_current_user), session: Session = Depends(get_session)
+) -> Response:
+    """Удалить аккаунт и все связанные данные (152-ФЗ, ст. 21).
+
+    Каскадно удаляет доменные таблицы по user_id (job_events — через jobs) и
+    строку users. Транзакция: commit в teardown get_session, откат при ошибке.
+    """
+    delete_account_data(session, user.id)
+    session.delete(user)
+    session.flush()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

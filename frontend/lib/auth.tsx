@@ -15,7 +15,7 @@ interface AuthContextValue {
   user: UserOut | null;
   loading: boolean;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string) => Promise<void>;
+  register: (email: string, password: string, consent: boolean) => Promise<void>;
   logout: () => void;
 }
 
@@ -67,8 +67,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(me);
   }, []);
 
-  const register = useCallback(async (email: string, password: string) => {
-    const tok = await api.register(email, password);
+  const register = useCallback(async (email: string, password: string, consent: boolean) => {
+    const tok = await api.register(email, password, consent);
     setTokens(tok.access_token, tok.refresh_token);
     const me = await api.me();
     setUser(me);

@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     refresh_token_ttl_days: int = 30
     fernet_key: str = Field(default="")
 
+    # --- Правовое (152-ФЗ): версия ToS, с которой фиксируется согласие на
+    # обработку ПДн при регистрации (users.consent_tos_version). Совпадает с
+    # датой «Обновлено» на странице /tos.
+    tos_version: str = "2026-12-25"
+
     # --- браузер (CDP)
     browser_cdp_url: str = "http://127.0.0.1:9222"
     # Пул браузеров на пользователя (этап 4): изолированные Playwright-контексты

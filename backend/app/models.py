@@ -42,6 +42,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="developer")
+    # Согласие на обработку персональных данных (152-ФЗ): момент фиксации при
+    # регистрации + версия ToS, с которой дано согласие. NULL — до миграции.
+    consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    consent_tos_version: Mapped[str | None] = mapped_column(String(32))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

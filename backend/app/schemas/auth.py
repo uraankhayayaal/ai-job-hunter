@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
@@ -19,11 +19,21 @@ def _validate_email(v: str) -> str:
 class RegisterRequest(BaseModel):
     email: str
     password: str = Field(min_length=8, max_length=128)
+    # Согласие на обработку ПДн (152-ФЗ). По умолчанию True: по ToS §3
+    # регистрация сама по себе является согласием; фронтенд присылает явное
+    # значение чекбокса. Явный consent=false отклоняется (нет согласия).
+    consent: bool = True
 
     @field_validator("email")
     @classmethod
     def _email(cls, v: str) -> str:
         return _validate_email(v)
+
+    @model_validator(mode="after")
+    def _check_consent(self) -> RegisterRequest:
+        if not self.consent:
+            raise ValueError("нужно согласие на обработку персональных данных")
+        return self
 
 
 class LoginRequest(BaseModel):
@@ -51,3 +61,5 @@ class UserOut(BaseModel):
     email: str
     role: str
     created_at: datetime
+    consent_at: datetime | None = None
+    consent_tos_version: str | None = None
