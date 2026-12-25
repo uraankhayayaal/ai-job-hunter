@@ -33,7 +33,7 @@ def list_vacancies(
     status: str | None = Query(None, description="Статус"),
     top10: str | None = Query(None, description="да/нет"),
     relevance: str | None = Query(None, description="высокая/средняя/низкая"),
-    source: str | None = Query(None, description="Источник (hh/habr)"),
+    source: str | None = Query(None, description="Источник (hh/habr/getmatch)"),
     q: str | None = Query(None, description="Поиск по компании/названию"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
@@ -119,11 +119,11 @@ def apply_to_vacancy(
     body: ApplyRequest,
     storage: SqlStorage = Depends(get_user_storage),
     settings: Settings = Depends(get_settings),
-    source: str = Query(DEFAULT_SOURCE, description="Источник вакансии (hh/habr)"),
+    source: str = Query(DEFAULT_SOURCE, description="Источник вакансии (hh/habr/getmatch)"),
 ) -> dict:
     """Явный отклик (guard_check до отклика). CDP — через общий браузер.
 
-    `manual=true` — ручной режим (отклик сделан на сайте, например habr):
+    `manual=true` — ручной режим (отклик сделан на сайте, например habr/getmatch):
     source.apply не вызывается, только guard + фиксация в БД.
     """
     cfg = load_process_config()

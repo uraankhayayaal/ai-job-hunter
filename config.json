@@ -28,6 +28,9 @@
   "search": {
     "early_exit_known_threshold": 15
   },
+  "getmatch": {
+    "max_results": 200
+  },
   "triage": {
     "max_fetch_queue": 50,
     "keywords": {

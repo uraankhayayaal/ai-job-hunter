@@ -49,7 +49,7 @@ def default_cycle_fn(user_id: int, params: dict, engine: Engine, on_step: OnStep
     ws = Workspace(user_id=user_id, db_url=settings.database_url)
     try:
         storage = SqlStorage(ws, engine=engine)
-        # активные источники пользователя (hh + habr) — из hh_gateway (шов для этапа 4)
+        # активные источники пользователя (hh + habr + getmatch) — из hh_gateway (шов для этапа 4)
         sources = build_sources(storage, settings, config=ws.config)
         llm, reason = build_llm_client(storage, settings)
         if llm is None:

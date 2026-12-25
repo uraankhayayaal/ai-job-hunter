@@ -34,6 +34,11 @@ describe("SourceBadge", () => {
     expect(screen.getByText("habr")).toHaveClass("badge", "badge-accent");
   });
 
+  it("getmatch → badge-info", () => {
+    render(<SourceBadge source="getmatch" />);
+    expect(screen.getByText("getmatch")).toHaveClass("badge", "badge-info");
+  });
+
   it("hh / пусто → badge без цвета", () => {
     render(<SourceBadge source={null} />);
     const el = screen.getByText("hh");

@@ -197,6 +197,17 @@ def test_build_source_habr(pg_engine: Engine) -> None:
     assert not isinstance(src, HHSource)
 
 
+def test_build_source_getmatch(pg_engine: Engine) -> None:
+    from core.sources.getmatch import GetMatchSource
+    from core.sources.hh import HHSource
+
+    st = _storage(pg_engine, _uid())
+    s = _settings()
+    src = build_source(st, s, name="getmatch")
+    assert isinstance(src, GetMatchSource)
+    assert not isinstance(src, HHSource)
+
+
 # ============================================================ build_sources
 def _capture_build_sources(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     captured: list[str] = []
@@ -239,6 +250,28 @@ def test_build_sources_habr_only(
     srcs = build_sources(st, _settings())
     assert len(srcs) == 1
     assert captured == ["habr"]
+
+
+def test_build_sources_getmatch_enabled(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    st.save_user_settings("", {}, {"hh": True, "habr": False, "getmatch": True})
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 2
+    assert captured == ["hh", "getmatch"]
+
+
+def test_build_sources_all_three_enabled(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    st.save_user_settings("", {}, {"hh": True, "habr": True, "getmatch": True})
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 3
+    assert captured == ["hh", "habr", "getmatch"]
 
 
 def test_build_sources_all_disabled_falls_back_to_hh(

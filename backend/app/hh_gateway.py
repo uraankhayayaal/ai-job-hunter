@@ -117,7 +117,8 @@ def build_source(
 ) -> Any:
     """Источник для пользователя. Шов для этапа 4.
 
-    `hh` — HHSource (resumes + cdp_url + config); `habr` — HabrSource (config).
+    `hh` — HHSource (resumes + cdp_url + config); `habr` — HabrSource (config);
+    `getmatch` — GetMatchSource (config).
     Единая точка построения источника (runner и apply-эндпоинт). Этап 4:
     per-user контекст/сессия (контракт не меняется).
     """
@@ -135,14 +136,14 @@ def build_sources(
 ) -> list[Any]:
     """Активные источники пользователя (user_settings.sources).
 
-    Значение по умолчанию: hh включён, habr выключен; пустой/отсутствующий
-    sources -> только hh. Все источники выключены -> только hh (цикл не
-    останавливается). Порядок: hh, habr.
+    Значение по умолчанию: hh включён, habr/getmatch выключены;
+    пустой/отсутствующий sources -> только hh. Все источники выключены ->
+    только hh (цикл не останавливается). Порядок: hh, habr, getmatch.
     """
     if config is None:
         config = load_process_config()
     enabled = storage.load_user_settings().get("sources") or {}
-    names = [n for n in ("hh", "habr") if bool(enabled.get(n, n == DEFAULT_SOURCE))]
+    names = [n for n in ("hh", "habr", "getmatch") if bool(enabled.get(n, n == DEFAULT_SOURCE))]
     if not names:
         names = [DEFAULT_SOURCE]
     return [build_source(storage, settings, config=config, name=n) for n in names]

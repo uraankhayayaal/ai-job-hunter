@@ -12,7 +12,8 @@ export function RelevanceBadge({ relevance }: { relevance: string | null | undef
 
 export function SourceBadge({ source }: { source: string | null | undefined }) {
   const s = source || "hh";
-  return <span className={`badge ${s === "habr" ? "badge-accent" : ""}`.trim()}>{s}</span>;
+  const cls = s === "habr" ? "badge-accent" : s === "getmatch" ? "badge-info" : "";
+  return <span className={`badge ${cls}`.trim()}>{s}</span>;
 }
 
 export function Loading({ text = "Загрузка…" }: { text?: string }) {

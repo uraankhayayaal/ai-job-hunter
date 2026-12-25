@@ -8,6 +8,7 @@ import type { Preferences } from "@/lib/types";
 const SOURCE_OPTIONS = [
   { key: "hh", label: "hh.ru" },
   { key: "habr", label: "habr career" },
+  { key: "getmatch", label: "getmatch.ru" },
 ] as const;
 
 export function SettingsPrefs() {
@@ -33,7 +34,7 @@ export function SettingsPrefs() {
     };
   }, []);
 
-  // Backend-семантика: отсутствующий ключ = hh включён, habr выключен.
+  // Backend-семантика: отсутствующий ключ = hh включён, habr/getmatch выключены.
   function isSourceOn(key: string): boolean {
     return sourceMap[key] ?? key === "hh";
   }

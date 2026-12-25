@@ -279,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="Слоты резюме через запятую (по умолчанию все активные)")
     ap.add_argument("--top", type=int, default=0)
     ap.add_argument("--source", default="hh",
-                    help="Источники через запятую (hh, habr; по умолчанию hh)")
+                    help="Источники через запятую (hh, habr, getmatch; по умолчанию hh)")
     ap.add_argument("--llm-provider", default="openai")
     ap.add_argument("--llm-base-url", default=None)
     ap.add_argument("--llm-api-key", default=None)

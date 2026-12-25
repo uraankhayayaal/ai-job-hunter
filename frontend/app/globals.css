@@ -10,6 +10,7 @@
   --danger: #dc2626;
   --success: #16a34a;
   --warning: #d97706;
+  --info: #0891b2;
   --sidebar-w: 15rem;
 }
 
@@ -26,6 +27,7 @@
     --danger: #f87171;
     --success: #4ade80;
     --warning: #fbbf24;
+    --info: #22d3ee;
   }
 }
 
@@ -393,6 +395,11 @@ table.data tr.clickable:hover {
   background: color-mix(in srgb, var(--danger) 15%, transparent);
   border-color: var(--danger);
   color: var(--danger);
+}
+.badge-info {
+  background: color-mix(in srgb, var(--info) 15%, transparent);
+  border-color: var(--info);
+  color: var(--info);
 }
 
 /* ------------------------------------------------------------- misc */

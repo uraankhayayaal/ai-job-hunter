@@ -45,7 +45,9 @@ export function VacancyCard({
   const [customization, setCustomization] = useState("");
 
   const applied = vacancy.status === "отклик" || vacancy.status === "оффер";
-  const isHabr = (vacancy.source ?? "hh") === "habr";
+  // hh — программный отклик; habr/getmatch — ручной (manual=true, только фиксация).
+  const srcName = vacancy.source ?? "hh";
+  const isManual = srcName !== "hh";
 
   async function doApply() {
     if (!vacancy.id || !vacancy.resume_slot) return;
@@ -59,11 +61,11 @@ export function VacancyCard({
           letter: letter || undefined,
           hypothesis: hypothesis || undefined,
           customization: customization || undefined,
-          manual: isHabr ? true : undefined,
+          manual: isManual ? true : undefined,
         },
         vacancy.source ?? undefined,
       );
-      setMsg({ ok: true, text: isHabr ? "Отклик зафиксирован" : "Отклик отправлен" });
+      setMsg({ ok: true, text: isManual ? "Отклик зафиксирован" : "Отклик отправлен" });
       setShowApply(false);
       setLetter("");
       setHypothesis("");
@@ -149,9 +151,9 @@ export function VacancyCard({
 
       {showApply && (
         <div style={{ marginTop: "1rem", borderTop: "1px solid var(--border)", paddingTop: "1rem" }}>
-          {isHabr && (
+          {isManual && (
             <p className="muted" style={{ margin: "0 0 0.75rem" }}>
-              Отклик на habr.ru делается вручную на сайте — здесь фиксируется результат
+              Отклик на {srcName} делается вручную на сайте — здесь фиксируется результат
               (guard + запись в журнал).
             </p>
           )}
@@ -187,7 +189,7 @@ export function VacancyCard({
           <button className="btn btn-primary" onClick={doApply} disabled={applying}>
             {applying
               ? "Отправляем…"
-              : isHabr
+              : isManual
                 ? "Зафиксировать отклик"
                 : "Отправить отклик"}
           </button>

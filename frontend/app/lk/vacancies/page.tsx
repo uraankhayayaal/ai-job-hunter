@@ -132,6 +132,7 @@ export default function VacanciesPage() {
               <option value="">Все</option>
               <option value="hh">hh</option>
               <option value="habr">habr</option>
+              <option value="getmatch">getmatch</option>
             </select>
           </div>
           <div className="field">

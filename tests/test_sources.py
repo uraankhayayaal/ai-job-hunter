@@ -13,6 +13,7 @@ from core.sources import (
     DEFAULT_SOURCE,
     DETAIL_FIELDS,
     SEARCH_FIELDS,
+    GetMatchSource,
     HabrSource,
     HHSource,
     JobSource,
@@ -636,3 +637,249 @@ def test_habr_apply_not_supported():
     assert src.capabilities["apply"] is False
     with pytest.raises(SourceNotSupported):
         src.apply("1000000001", "R1", letter="привет")
+
+
+# --- GetMatchSource -----------------------------------------------------------------
+
+GM_OFFERS = [
+    {
+        "id": 1001, "position": "Go Developer",
+        "url": "/vacancies/1001-go-developer",
+        "company": {"name": "ACME"}, "incognito_publication": False,
+        "salary_description": "от 250 000 до 300 000 ₽/мес", "salary_hidden": False,
+        "offer_description": "<p>Разработка сервисов на Go и Python.</p>",
+        "skills_objects": [
+            {"name": "Go", "slug": "go", "is_custom": False},
+            {"name": "PostgreSQL", "slug": "postgresql", "is_custom": False},
+        ],
+        "location_items": [{"label": "Москва", "format": "remote"}],
+        "location_requirements": [{"format": "remote", "city": "Москва"}],
+    },
+    {
+        "id": 1002, "position": "AI Engineer",
+        "url": "/vacancies/1002-ai-engineer",
+        "company": {"name": "BCME"}, "incognito_publication": False,
+        "salary_description": "", "salary_hidden": True,
+        "offer_description": "<p>Разработка AI-агентов и LLM-сервисов.</p>",
+        "skills_objects": [
+            {"name": "LLM", "slug": None, "is_custom": True},
+            {"name": "MCP", "slug": None, "is_custom": True},
+        ],
+        "location_items": [{"label": "Удалённо", "format": "remote"}],
+        "location_requirements": [{"format": "remote"}],
+    },
+    {
+        "id": 1003, "position": "PHP Developer",
+        "url": "/vacancies/1003-php-developer",
+        "company": {"name": "CCME"}, "incognito_publication": False,
+        "salary_description": "от 150 000 ₽/мес", "salary_hidden": False,
+        "offer_description": "<p>Разработка на PHP и Laravel.</p>",
+        "skills_objects": [{"name": "PHP", "slug": "php", "is_custom": False}],
+        "location_items": [{"label": "Санкт-Петербург", "format": "office"}],
+        "location_requirements": [{"format": "office", "city": "Санкт-Петербург"}],
+    },
+]
+
+
+def make_gm_transport(offers=None, total=None, count=None) -> httpx.MockTransport:
+    offers = GM_OFFERS if offers is None else offers
+    total = len(offers) if total is None else total
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/api/offers":
+            return httpx.Response(404)
+        if count is not None:
+            count["n"] += 1
+        limit = int(request.url.params.get("limit", "100"))
+        offset = int(request.url.params.get("offset", "0"))
+        page = offers[offset:offset + limit]
+        return httpx.Response(200, json={
+            "meta": {"total": total, "offset": offset, "limit": limit},
+            "offers": page,
+            "filters": {"sp": []},
+            "current_filters": None,
+            "profile_filters": None,
+        })
+
+    return httpx.MockTransport(handler)
+
+
+def test_factory_getmatch():
+    assert isinstance(get_source("getmatch", config=CFG, sleep_fn=NO_SLEEP), GetMatchSource)
+
+
+def test_getmatch_search_prefilter():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["1001", "1002"]
+    for it in items:
+        for f in SEARCH_FIELDS:
+            assert f in it
+        assert it["source"] == "getmatch"
+    assert items[0]["title"] == "Go Developer"
+    assert items[0]["company"] == "ACME"
+    assert items[0]["salary"] == "от 250 000 до 300 000 ₽/мес"
+    assert items[0]["url"] == "https://getmatch.ru/vacancies/1001-go-developer"
+    assert items[1]["salary"] == "не указана"
+
+
+def test_getmatch_search_excludes_nonmatching():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    ids = [i["id"] for i in src.search("R1")]
+    assert "1003" not in ids  # PHP не совпадает с ai/llm/python
+
+
+def test_getmatch_search_params():
+    captured: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(dict(request.url.params))
+        return httpx.Response(200, json={
+            "meta": {"total": 0, "offset": 0, "limit": 100}, "offers": []})
+
+    src = GetMatchSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    src.search("R1")
+    assert captured[0]["limit"] == "100"
+    assert captured[0]["offset"] == "0"
+
+
+def test_getmatch_search_no_keywords():
+    src = GetMatchSource(config={}, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.search("R1")
+
+
+def test_getmatch_search_fallback_all():
+    php_offers = [
+        {"id": 2001, "position": "PHP Dev", "url": "/vacancies/2001",
+         "company": {"name": "X"}, "incognito_publication": False,
+         "salary_description": "", "salary_hidden": False,
+         "offer_description": "<p>PHP.</p>", "skills_objects": [],
+         "location_items": [], "location_requirements": []},
+        {"id": 2002, "position": "Laravel Dev", "url": "/vacancies/2002",
+         "company": {"name": "Y"}, "incognito_publication": False,
+         "salary_description": "", "salary_hidden": False,
+         "offer_description": "<p>Laravel.</p>", "skills_objects": [],
+         "location_items": [], "location_requirements": []},
+    ]
+    src = GetMatchSource(
+        config=CFG, transport=make_gm_transport(offers=php_offers), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["2001", "2002"]  # нет совпадений -> все
+
+
+def test_getmatch_search_pagination():
+    offers = [
+        {"id": 3000 + i, "position": f"Python Dev {i}", "url": f"/vacancies/{3000 + i}",
+         "company": {"name": "C"}, "incognito_publication": False,
+         "salary_description": "", "salary_hidden": False,
+         "offer_description": "<p>Python.</p>", "skills_objects": [],
+         "location_items": [], "location_requirements": []}
+        for i in range(150)
+    ]
+    count = {"n": 0}
+    src = GetMatchSource(
+        config=CFG, transport=make_gm_transport(offers=offers, count=count),
+        sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert count["n"] == 2  # 150 офферов по 100 на страницу
+    assert len(items) == 150  # все совпадают (python), лимит 200 не сработал
+
+
+def test_getmatch_search_max_results_cap():
+    cfg = dict(CFG, getmatch={"max_results": 2})
+    offers = [
+        {"id": 4000 + i, "position": f"Python Dev {i}", "url": f"/vacancies/{4000 + i}",
+         "company": {"name": "C"}, "incognito_publication": False,
+         "salary_description": "", "salary_hidden": False,
+         "offer_description": "<p>Python.</p>", "skills_objects": [],
+         "location_items": [], "location_requirements": []}
+        for i in range(5)
+    ]
+    src = GetMatchSource(
+        config=cfg, transport=make_gm_transport(offers=offers), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["4000", "4001"]  # 5 совпадений, лимит 2
+
+
+def test_getmatch_fetch_details():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    details = src.fetch_details(["1001"])
+    assert len(details) == 1
+    d = details[0]
+    for f in DETAIL_FIELDS:
+        assert f in d, f"detail без поля {f}"
+    assert d["id"] == "1001"
+    assert d["source"] == "getmatch"
+    assert d["title"] == "Go Developer"
+    assert d["company"] == "ACME"
+    assert d["salary"] == "от 250 000 до 300 000 ₽/мес"
+    assert d["loc"] == "Москва"
+    assert d["remote"] is True
+    assert d["skills"] == "Go; PostgreSQL"
+    assert "Разработка сервисов на Go и Python." in d["req"]
+    assert "<" not in d["req"]
+    assert d["url"] == "https://getmatch.ru/vacancies/1001-go-developer"
+
+
+def test_getmatch_fetch_details_hidden_salary():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    d = src.fetch_details(["1002"])[0]
+    assert d["salary"] == "не указана"
+    assert d["remote"] is True
+    assert d["skills"] == "LLM; MCP"
+
+
+def test_getmatch_fetch_details_office():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    d = src.fetch_details(["1003"])[0]
+    assert d["remote"] is False
+    assert d["loc"] == "Санкт-Петербург"
+
+
+def test_getmatch_fetch_details_not_found():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    assert src.fetch_details(["9999"]) == []
+
+
+def test_getmatch_fetch_details_captcha():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>Подтвердите, что вы не робот</body></html>")
+
+    src = GetMatchSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError, match="капча"):
+        src.fetch_details(["1001"])
+
+
+def test_getmatch_search_retry_on_503():
+    state = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["n"] += 1
+        if state["n"] == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={
+            "meta": {"total": 1, "offset": 0, "limit": 100}, "offers": [GM_OFFERS[0]]})
+
+    src = GetMatchSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert state["n"] == 2
+    assert len(items) == 1
+
+
+def test_getmatch_fetch_details_batch_limit():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.fetch_details([str(i) for i in range(11)])
+
+
+def test_getmatch_fetch_details_empty():
+    src = GetMatchSource(config=CFG, sleep_fn=NO_SLEEP)
+    assert src.fetch_details([]) == []
+
+
+def test_getmatch_apply_not_supported():
+    src = GetMatchSource(config=CFG, transport=make_gm_transport(), sleep_fn=NO_SLEEP)
+    assert src.capabilities["apply"] is False
+    with pytest.raises(SourceNotSupported):
+        src.apply("1001", "R1", letter="привет")
