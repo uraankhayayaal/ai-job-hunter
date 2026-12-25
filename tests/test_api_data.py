@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,6 +20,7 @@ from backend.app.main import app
 from backend.app.models import Base
 from backend.app.ratelimit import reset_auth_limiter
 from core.sql_schema import core_metadata, cycles
+from core.stats import iso_week_start
 from core.storage.sql import SqlStorage
 from core.workspace import Workspace
 
@@ -499,6 +500,42 @@ def test_dashboard_metrics(client):
     assert a["invitations"] == 2
     assert a["rejections"] == 1
     assert a["conversion"] == 0.5
+
+
+def test_dashboard_stats(client):
+    tokens, uid = _register(client)
+    st = _storage_for(uid)
+    ref = date.today()
+    ws = iso_week_start(ref)
+    prev_ws = ws - timedelta(weeks=1)
+
+    # текущая неделя: 2 отклика (приглашение + отправлен), 1 исследовано
+    st.upsert_application(_application("s1", "R1", дата=ref.isoformat(), статус="приглашение"))
+    st.upsert_application(_application("s2", "R1", дата=ref.isoformat(), статус="отправлен"))
+    st.upsert_vacancy(_vacancy("s1", "R1", найдено=ref.isoformat(), исследовано=ref.isoformat()))
+    # прошлая неделя: 1 отказ, 1 исследовано
+    st.upsert_application(_application("s3", "R1", дата=prev_ws.isoformat(), статус="отказ"))
+    st.upsert_vacancy(_vacancy("s3", "R1", найдено=prev_ws.isoformat(), исследовано=prev_ws.isoformat()))
+    h = _auth_header(tokens)
+
+    r = client.get("/dashboard/stats", headers=h)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["window_weeks"] == 3
+    assert len(body["weeks"]) == 3
+    assert len(body["days"]) == 7
+    cur = body["weeks"][0]
+    prev = body["weeks"][1]
+    assert cur["index"] == 0 and prev["index"] == 1
+    assert cur["applications"] == 2
+    assert cur["invitations"] == 1
+    assert cur["rejections"] == 0
+    assert cur["investigated"] == 1
+    assert cur["no_response"] == 1
+    assert prev["applications"] == 1
+    assert prev["rejections"] == 1
+    assert prev["investigated"] == 1
+    assert body["total_applications"] == 3
 
 
 # ------------------------------------------------------------------ изоляция

@@ -43,6 +43,35 @@ export interface Dashboard {
   };
 }
 
+export interface StatMetrics {
+  applications: number;
+  invitations: number;
+  rejections: number;
+  investigated: number;
+  no_response: number;
+}
+
+export interface StatWeek extends StatMetrics {
+  index: number;
+  label: string;
+  start: string;
+  end: string;
+}
+
+export interface StatDay extends StatMetrics {
+  date: string;
+  weekday: string;
+}
+
+export interface StatsSummary {
+  window_weeks: number;
+  ref: string;
+  week_start: string;
+  weeks: StatWeek[];
+  days: StatDay[];
+  total_applications: number;
+}
+
 // ------------------------------------------------------------- jobs
 export type JobStatus =
   | "queued"

@@ -205,6 +205,53 @@ def to_json_summary(result: dict, ref: dt.date) -> dict:
     }
 
 
+_RU_TO_EN = {
+    "отклики": "applications",
+    "приглашения": "invitations",
+    "отказы": "rejections",
+    "исследовано": "investigated",
+    "безответа": "no_response",
+}
+
+
+def _ru_to_en(m: dict) -> dict:
+    """Метрики с русскими ключами -> английские (контракт API)."""
+    return {en: int(m.get(ru, 0) or 0) for ru, en in _RU_TO_EN.items()}
+
+
+def api_summary(result: dict, ref: dt.date) -> dict:
+    """API-сводка с английскими ключами и списками (эндпоинт /dashboard/stats).
+
+    Недели — список от текущей (index 0) к старым; дни — текущая неделя (пн–вс).
+    """
+    ws = result["week_start"]
+    weeks = []
+    for i in sorted(result["weeks"]):
+        start = ws - dt.timedelta(weeks=i)
+        weeks.append({
+            "index": i,
+            "label": week_label(i),
+            "start": start.isoformat(),
+            "end": (start + dt.timedelta(days=6)).isoformat(),
+            **_ru_to_en(result["weeks"][i]),
+        })
+    days = []
+    for d in sorted(result["days"]):
+        days.append({
+            "date": d.isoformat(),
+            "weekday": WD[d.weekday()],
+            **_ru_to_en(result["days"][d]),
+        })
+    return {
+        "window_weeks": len(result["weeks"]),
+        "ref": ref.isoformat(),
+        "week_start": ws.isoformat(),
+        "weeks": weeks,
+        "days": days,
+        "total_applications": sum(w["applications"] for w in weeks),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Генерация data/stats.md из данных")
     ap.add_argument("--date", help="Дата среза YYYY-MM-DD (по умолчанию сегодня)")

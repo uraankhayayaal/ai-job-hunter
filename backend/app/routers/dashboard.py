@@ -1,9 +1,12 @@
-"""REST API: дашборд — сводные метрики по вакансиям и откликам."""
+"""REST API: дашборд — сводные метрики по вакансиям и откликам + статистика."""
 from __future__ import annotations
+
+from datetime import date
 
 from fastapi import APIRouter, Depends
 
 from backend.app.deps import get_user_storage
+from core.stats import api_summary, compute, load_window_weeks
 from core.storage.sql import SqlStorage
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -49,3 +52,14 @@ def dashboard(storage: SqlStorage = Depends(get_user_storage)) -> dict:
             "conversion": conversion,
         },
     }
+
+
+@router.get("/stats")
+def dashboard_stats(storage: SqlStorage = Depends(get_user_storage)) -> dict:
+    """Статистика по неделям/дням (реюз core.stats.compute, детерминированно)."""
+    ref = date.today()
+    window_weeks = load_window_weeks(storage.ws.config)
+    result = compute(
+        storage.load_applications(), storage.load_vacancies(), ref, window_weeks
+    )
+    return api_summary(result, ref)

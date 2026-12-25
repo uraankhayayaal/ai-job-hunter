@@ -6,6 +6,7 @@ import type { Cycle, Dashboard, Job } from "@/lib/types";
 import { fmtDateTime } from "@/lib/format";
 import { Empty, Loading, StatusBadge } from "@/components/ui";
 import { JobProgress } from "@/components/job-progress";
+import { StatsPanel } from "@/components/stats-panel";
 
 const ACTIVE = new Set(["queued", "running"]);
 
@@ -108,6 +109,8 @@ export default function DashboardPage() {
           </div>
         </div>
       )}
+
+      <StatsPanel />
 
       {activeJob && (
         <div className="card">

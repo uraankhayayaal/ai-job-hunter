@@ -29,6 +29,7 @@ import type {
   SidecarStatus,
   SidecarSyncResult,
   StartJobRequest,
+  StatsSummary,
   TokenResponse,
   UserOut,
   Vacancy,
@@ -187,6 +188,7 @@ export const api = {
 
   // dashboard
   dashboard: () => apiGet<Dashboard>("/dashboard"),
+  stats: () => apiGet<StatsSummary>("/dashboard/stats"),
 
   // jobs
   startJob: (body: StartJobRequest) => apiPost<Job>("/jobs", body),
