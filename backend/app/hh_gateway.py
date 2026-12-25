@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from backend.app.config import Settings
+from core.models import DEFAULT_SOURCE
 from core.storage.sql import SqlStorage
 
 logger = logging.getLogger(__name__)
@@ -108,9 +109,15 @@ def load_process_config() -> dict:
         ws.close()
 
 
-def build_source(storage: SqlStorage, settings: Settings, config: dict | None = None) -> Any:
-    """HHSource для пользователя (resumes + cdp_url + config). Шов для этапа 4.
+def build_source(
+    storage: SqlStorage,
+    settings: Settings,
+    config: dict | None = None,
+    name: str = DEFAULT_SOURCE,
+) -> Any:
+    """Источник для пользователя. Шов для этапа 4.
 
+    `hh` — HHSource (resumes + cdp_url + config); `habr` — HabrSource (config).
     Единая точка построения источника (runner и apply-эндпоинт). Этап 4:
     per-user контекст/сессия (контракт не меняется).
     """
@@ -118,7 +125,27 @@ def build_source(storage: SqlStorage, settings: Settings, config: dict | None = 
 
     if config is None:
         config = load_process_config()
-    return get_source("hh", config=config, **build_source_kwargs(storage, settings))
+    if name.strip().lower() == "hh":
+        return get_source("hh", config=config, **build_source_kwargs(storage, settings))
+    return get_source(name, config=config)
+
+
+def build_sources(
+    storage: SqlStorage, settings: Settings, config: dict | None = None
+) -> list[Any]:
+    """Активные источники пользователя (user_settings.sources).
+
+    Значение по умолчанию: hh включён, habr выключен; пустой/отсутствующий
+    sources -> только hh. Все источники выключены -> только hh (цикл не
+    останавливается). Порядок: hh, habr.
+    """
+    if config is None:
+        config = load_process_config()
+    enabled = storage.load_user_settings().get("sources") or {}
+    names = [n for n in ("hh", "habr") if bool(enabled.get(n, n == DEFAULT_SOURCE))]
+    if not names:
+        names = [DEFAULT_SOURCE]
+    return [build_source(storage, settings, config=config, name=n) for n in names]
 
 
 def browser_mode(settings: Settings) -> str:

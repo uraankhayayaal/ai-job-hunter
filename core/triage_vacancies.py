@@ -160,6 +160,8 @@ def triage_resume(
             "company": it.get("company", ""),
             "remote": bool(it.get("remote")),
             "exp": it.get("exp", ""),
+            "source": it.get("source", ""),
+            "url": it.get("url", ""),
         }
         hit = company_is_excluded(it.get("company", ""), excluded_entries)
         if hit:

@@ -13,6 +13,7 @@ from core.sources import (
     DEFAULT_SOURCE,
     DETAIL_FIELDS,
     SEARCH_FIELDS,
+    HabrSource,
     HHSource,
     JobSource,
     ManualSource,
@@ -113,7 +114,12 @@ def test_contract_details_schema():
 
 
 def test_contract_capabilities_have_common_keys():
-    sources = (MockSource(), HHSource(config=CFG, sleep_fn=NO_SLEEP), ManualSource())
+    sources = (
+        MockSource(),
+        HHSource(config=CFG, sleep_fn=NO_SLEEP),
+        HabrSource(config=CFG, sleep_fn=NO_SLEEP),
+        ManualSource(),
+    )
     for src in sources:
         caps = src.capabilities
         for key in ("search", "fetch_details", "apply", "sync_statuses",
@@ -456,3 +462,177 @@ def test_hh_apply_empty_id():
     src = HHSource(config=CFG, resumes=RESUMES, sleep_fn=NO_SLEEP)
     with pytest.raises(SourceError):
         src.apply("", "R1")
+
+
+# --- HabrSource -------------------------------------------------------------------
+
+HABR_SEARCH_HTML = """<html><body>
+<div class="vacancies-header">Найдено 2 вакансии</div>
+<div class="vacancy-card vacancy-card--bp"><div class="backdrop"></div>
+<div class="vacancy-card__content"><div class="vacancy-card__header">
+<a class="link-comp" href="/vacancies/1000000001"><span class="vacancy-card__title-link">Go Developer</span></a>
+</div><div class="vacancy-card__company">
+<a class="link-comp" href="/companies/acme">ACME</a>
+</div><div class="basic-salary">от 250 000 до 270 000 ₽</div>
+<div class="vacancy-card__meta"><div class="vacancy-meta">
+<div class="basic-chip chip-with-icon"><span class="chip-with-icon__text">Lead</span></div>
+</div></div></div></div>
+<div class="vacancy-card"><div class="backdrop"></div>
+<div class="vacancy-card__content"><div class="vacancy-card__header">
+<a class="link-comp" href="/vacancies/1000000002"><span class="vacancy-card__title-link">Python Intern</span></a>
+</div><div class="vacancy-card__company">
+<a class="link-comp" href="/companies/bcme">BCME</a>
+</div><div class="vacancy-card__meta"><div class="vacancy-meta">
+<div class="basic-chip chip-with-icon"><span class="chip-with-icon__text">Intern</span></div>
+<div class="basic-chip chip-without-icon"><span class="chip-without-icon__text">Москва</span></div>
+</div></div></div></div>
+</body></html>"""
+
+HABR_DETAIL_HTML = """<html><body>
+<h1>Go Developer (Senior)</h1>
+<div class="vacancy-header__salary"><div class="basic-salary">от 250 000 до 270 000 ₽</div></div>
+<div class="vacancy-company__title"><a class="link-comp" href="/companies/acme">ACME</a></div>
+<div class="content-section"><h2 class="content-section__title">Требования</h2>
+<div class="basic-chip chip-with-icon"><span class="chip-with-icon__text">Бэкенд-разработчик</span></div>
+<div class="basic-chip chip-with-icon"><span class="chip-with-icon__text">Lead</span></div>
+<div class="basic-chip chip-without-icon"><span class="chip-without-icon__text">Go</span></div>
+<div class="basic-chip chip-without-icon"><span class="chip-without-icon__text">PostgreSQL</span></div>
+</div>
+<div class="content-section"><h2 class="content-section__title">Условия</h2>
+<div class="basic-chip chip-with-icon"><span class="chip-with-icon__text">Можно удалённо</span></div>
+</div>
+<div class="content-section"><h2 class="content-section__title">Компания</h2>
+<p>ACME — компания.</p>
+</div>
+<div class="vacancy-description"><div class="vacancy-description__text">
+<div class="style-ugc"><div class="habr-wysiwyg-content">
+<p>Чем предстоит заниматься:</p><p>Разработка сервисов на Go.</p>
+<p>Требования:</p><p>Go 3+ года.</p>
+</div></div></div></div>
+</body></html>"""
+
+
+def make_habr_transport(status_by_id: dict[str, int] | None = None) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/vacancies" and "q" in request.url.params:
+            return httpx.Response(200, text=HABR_SEARCH_HTML)
+        vid = request.url.path.rsplit("/", 1)[-1]
+        status = (status_by_id or {}).get(vid, 200)
+        if status != 200:
+            return httpx.Response(status)
+        return httpx.Response(200, text=HABR_DETAIL_HTML)
+
+    return httpx.MockTransport(handler)
+
+
+def test_factory_habr():
+    assert isinstance(get_source("habr", config=CFG, sleep_fn=NO_SLEEP), HabrSource)
+
+
+def test_habr_search():
+    src = HabrSource(config=CFG, transport=make_habr_transport(), sleep_fn=NO_SLEEP)
+    items = src.search("R1")
+    assert [i["id"] for i in items] == ["1000000001", "1000000002"]
+    for it in items:
+        for f in SEARCH_FIELDS:
+            assert f in it
+        assert it["source"] == "habr"
+    assert items[0]["title"] == "Go Developer"
+    assert items[0]["company"] == "ACME"
+    assert items[0]["salary"] == "от 250 000 до 270 000 ₽"
+    assert items[0]["url"] == "https://career.habr.com/vacancies/1000000001"
+    assert items[1]["salary"] == "не указана"
+
+
+def test_habr_search_params():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["params"] = dict(request.url.params)
+        return httpx.Response(200, text=HABR_SEARCH_HTML)
+
+    src = HabrSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    src.search("R1")
+    assert captured["params"]["q"] == "ai llm python"
+    assert captured["params"]["type"] == "all"
+    assert captured["params"]["page"] == "1"
+    src.search("R1", page=2)
+    assert captured["params"]["page"] == "3"
+
+
+def test_habr_search_no_keywords():
+    src = HabrSource(config={}, sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.search("R1")
+
+
+def test_habr_fetch_details():
+    src = HabrSource(config=CFG, transport=make_habr_transport(), sleep_fn=NO_SLEEP)
+    details = src.fetch_details(["1000000001"])
+    assert len(details) == 1
+    d = details[0]
+    for f in DETAIL_FIELDS:
+        assert f in d, f"detail без поля {f}"
+    assert d["id"] == "1000000001"
+    assert d["source"] == "habr"
+    assert d["title"] == "Go Developer (Senior)"
+    assert d["company"] == "ACME"
+    assert d["salary"] == "от 250 000 до 270 000 ₽"
+    assert d["remote"] is True
+    assert d["cond"] == "Можно удалённо"
+    assert d["offer"] == "Можно удалённо"
+    assert d["skills"] == "Бэкенд-разработчик; Lead; Go; PostgreSQL"
+    assert "Разработка сервисов на Go." in d["req"]
+    assert "<" not in d["req"]
+    assert d["url"] == "https://career.habr.com/vacancies/1000000001"
+
+
+def test_habr_fetch_details_404_skipped():
+    src = HabrSource(
+        config=CFG,
+        transport=make_habr_transport({"1000000001": 404}),
+        sleep_fn=NO_SLEEP,
+    )
+    assert src.fetch_details(["1000000001"]) == []
+
+
+def test_habr_fetch_details_captcha():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>Подтвердите, что вы не робот</body></html>")
+
+    src = HabrSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError, match="капча"):
+        src.fetch_details(["1000000001"])
+
+
+def test_habr_fetch_details_retry_on_503():
+    state = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state["n"] += 1
+        if state["n"] == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, text=HABR_DETAIL_HTML)
+
+    src = HabrSource(config=CFG, transport=httpx.MockTransport(handler), sleep_fn=NO_SLEEP)
+    details = src.fetch_details(["1000000001"])
+    assert len(details) == 1
+    assert state["n"] == 2
+
+
+def test_habr_fetch_details_batch_limit():
+    src = HabrSource(config=CFG, transport=make_habr_transport(), sleep_fn=NO_SLEEP)
+    with pytest.raises(SourceError):
+        src.fetch_details([str(i) for i in range(11)])
+
+
+def test_habr_fetch_details_empty():
+    src = HabrSource(config=CFG, sleep_fn=NO_SLEEP)
+    assert src.fetch_details([]) == []
+
+
+def test_habr_apply_not_supported():
+    src = HabrSource(config=CFG, transport=make_habr_transport(), sleep_fn=NO_SLEEP)
+    assert src.capabilities["apply"] is False
+    with pytest.raises(SourceNotSupported):
+        src.apply("1000000001", "R1", letter="привет")

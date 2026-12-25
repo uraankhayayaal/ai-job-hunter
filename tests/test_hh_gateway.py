@@ -24,7 +24,9 @@ from sqlalchemy.engine import Engine
 from backend.app.config import Settings
 from backend.app.hh_gateway import (
     MODE_SHARED_BROWSER,
+    build_source,
     build_source_kwargs,
+    build_sources,
     cdp_status,
     load_resumes_mapping,
     public_view,
@@ -170,6 +172,84 @@ def test_build_source_kwargs_empty(pg_engine: Engine) -> None:
     kw = build_source_kwargs(st, _settings())
     assert kw["resumes"] == {}
     assert kw["cdp_url"] == "http://cdp.test"
+
+
+# ============================================================== build_source
+def test_build_source_hh(pg_engine: Engine) -> None:
+    from core.sources.habr import HabrSource
+    from core.sources.hh import HHSource
+
+    st = _storage(pg_engine, _uid())
+    s = _settings()
+    src = build_source(st, s, name="hh")
+    assert isinstance(src, HHSource)
+    assert not isinstance(src, HabrSource)
+
+
+def test_build_source_habr(pg_engine: Engine) -> None:
+    from core.sources.habr import HabrSource
+    from core.sources.hh import HHSource
+
+    st = _storage(pg_engine, _uid())
+    s = _settings()
+    src = build_source(st, s, name="habr")
+    assert isinstance(src, HabrSource)
+    assert not isinstance(src, HHSource)
+
+
+# ============================================================ build_sources
+def _capture_build_sources(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    captured: list[str] = []
+
+    def fake(storage, settings, config=None, name="hh"):
+        captured.append(name)
+        return object()
+
+    monkeypatch.setattr("backend.app.hh_gateway.build_source", fake)
+    return captured
+
+
+def test_build_sources_default_hh_only(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 1
+    assert captured == ["hh"]
+
+
+def test_build_sources_both_enabled(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    st.save_user_settings("", {}, {"hh": True, "habr": True})
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 2
+    assert captured == ["hh", "habr"]
+
+
+def test_build_sources_habr_only(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    st.save_user_settings("", {}, {"hh": False, "habr": True})
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 1
+    assert captured == ["habr"]
+
+
+def test_build_sources_all_disabled_falls_back_to_hh(
+    pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = _capture_build_sources(monkeypatch)
+    st = _storage(pg_engine, _uid())
+    st.save_user_settings("", {}, {"hh": False, "habr": False})
+    srcs = build_sources(st, _settings())
+    assert len(srcs) == 1
+    assert captured == ["hh"]
 
 
 # ============================================================== cdp_status

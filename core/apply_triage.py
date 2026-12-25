@@ -29,6 +29,7 @@ import os
 import re
 import sys
 
+from core.models import DEFAULT_SOURCE
 from core.roles import list_slots
 from core.storage.base import Storage
 from core.workspace import Workspace
@@ -94,8 +95,17 @@ def load_details(search_dir: str, resume: str) -> dict[str, dict]:
     return by_id
 
 
-def pool_phase(triage: dict, resume: str, storage: Storage) -> tuple[int, int, int]:
-    """Строки пула в vacancies для всех новых ID триажа."""
+def pool_phase(
+    triage: dict,
+    resume: str,
+    storage: Storage,
+    source_name: str = DEFAULT_SOURCE,
+) -> tuple[int, int, int]:
+    """Строки пула в vacancies для всех новых ID триажа.
+
+    source/url берутся из элементов триажа (мульти-сурсность); при отсутствии —
+    дефолтный источник и URL hh.ru.
+    """
     today = datetime.date.today().isoformat()
     created = updated = excluded_marked = 0
     marked: list[str] = []
@@ -103,14 +113,16 @@ def pool_phase(triage: dict, resume: str, storage: Storage) -> tuple[int, int, i
         vid = str(it.get("id", "")).strip()
         if not vid:
             continue
-        url = f"https://hh.ru/vacancy/{vid}"
+        src = (it.get("source") or "").strip() or source_name
+        url = (it.get("url") or "").strip() or f"https://hh.ru/vacancy/{vid}"
         is_excl = it.get("reason") == "excluded_company"
         excl_name = it.get("excluded_company", "")
-        row = storage.find_vacancy(vid, resume)
+        row = storage.find_vacancy(vid, resume, src)
         if row is None:
             rec = {"id": vid, "резюме": resume, "найдено": today,
                    "компания": it.get("company", ""),
-                   "вакансия": it.get("title", ""), "url": url}
+                   "вакансия": it.get("title", ""), "url": url,
+                   "source": src}
             if is_excl:
                 rec["статус"] = "отсеяна_авто"
                 rec["примечания"] = f"Исключённая компания: {excl_name}"
@@ -120,7 +132,7 @@ def pool_phase(triage: dict, resume: str, storage: Storage) -> tuple[int, int, i
             storage.upsert_vacancy(rec)
             created += 1
             continue
-        patch = {"id": vid, "резюме": resume}
+        patch = {"id": vid, "резюме": resume, "source": src}
         changed = False
         for col, val in (("компания", it.get("company")),
                          ("вакансия", it.get("title")),
@@ -148,8 +160,13 @@ def research_phase(
     triage_by_id: dict[str, dict],
     resume: str,
     storage: Storage,
+    source_name: str = DEFAULT_SOURCE,
 ) -> int:
-    """События исследования в research + обновление vacancies."""
+    """События исследования в research + обновление vacancies.
+
+    source/url берутся из деталей/триажа (мульти-сурсность); при отсутствии —
+    дефолтный источник и URL hh.ru.
+    """
     today = datetime.date.today().isoformat()
     n = 0
     for c in classified:
@@ -160,11 +177,14 @@ def research_phase(
         t = triage_by_id.get(vid, {})
         company = (d.get("company") or t.get("company") or "").strip()
         title = (d.get("title") or t.get("title") or "").strip()
+        src = (d.get("source") or t.get("source") or "").strip() or source_name
+        url = (d.get("url") or t.get("url") or "").strip() \
+            or f"https://hh.ru/vacancy/{vid}"
         salary = derive_salary(d) if d else "не указана"
         fmt = derive_format(d) if d else ""
         relevance = (c.get("relevance") or "").strip()
 
-        row = storage.find_vacancy(vid, resume)
+        row = storage.find_vacancy(vid, resume, src)
         if row:
             old_salary = (row.get("вилка") or "").strip()
             if salary == "не указана" and old_salary:
@@ -181,7 +201,7 @@ def research_phase(
         rec = {
             "id": vid, "резюме": resume, "исследовано": today,
             "компания": company, "вакансия": title,
-            "url": f"https://hh.ru/vacancy/{vid}",
+            "url": url, "source": src,
             "вилка": salary, "формат": fmt, "релевантность": relevance,
             "важное": (c.get("important") or "").strip(),
             "треб_общие": (c.get("req_common") or "").strip(),
@@ -202,6 +222,7 @@ def research_phase(
             "вилка": salary, "формат": fmt,
             "релевантность": relevance,
             "топ10": "",
+            "source": src,
         })
         storage.mark_processed(resume, [vid])
         n += 1

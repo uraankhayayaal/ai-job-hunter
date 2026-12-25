@@ -82,6 +82,13 @@ class ApplyRequest(BaseModel):
     letter: str = Field("", description="Сопроводительное письмо")
     hypothesis: str = Field("", description="Гипотеза (зачем отклик)")
     customization: str = Field("", description="Что адаптировали")
+    manual: bool = Field(
+        False,
+        description=(
+            "Ручной режим: отклик сделан пользователем на сайте, "
+            "source.apply не вызывается (guard + фиксация в БД)"
+        ),
+    )
 
 
 class StartJobRequest(BaseModel):

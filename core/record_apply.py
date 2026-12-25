@@ -21,7 +21,7 @@ from datetime import date, timedelta
 
 from core.dates import parse_date
 from core.guard_check import run_checks
-from core.models import application_key
+from core.models import DEFAULT_SOURCE, application_key
 from core.status import (
     APPLICATION_STATUS_RANK,
     TERMINAL_APPLICATION_STATUSES,
@@ -43,10 +43,15 @@ def record(
     date_str: str | None,
     storage: Storage,
     cfg: dict,
+    source: str = DEFAULT_SOURCE,
 ) -> dict:
-    """Ядро фиксации. Возвращает результат (dict), не вызывает sys.exit."""
+    """Ядро фиксации. Возвращает результат (dict), не вызывает sys.exit.
+
+    `source` — источник вакансии (ключ (source, id)); гвард и поиск строки
+    вакансии учитывают источник."""
     vacancy_id = str(vacancy_id or "").strip()
     resume = (resume or "").strip()
+    source = (source or DEFAULT_SOURCE).strip() or DEFAULT_SOURCE
 
     if not vacancy_id:
         return {"status": "error", "errors": ["--vacancy-id is required"],
@@ -62,7 +67,7 @@ def record(
     dstr = today.isoformat()
 
     # 1. гвард (исключённые компании, кулдаун, лимиты)
-    guard = run_checks(vacancy_id, company, today, storage, cfg)
+    guard = run_checks(vacancy_id, company, today, storage, cfg, source=source)
     if guard["status"] != "ok":
         return {"status": "blocked", "guard": guard,
                 "application": None, "vacancy": None, "errors": []}
@@ -70,7 +75,8 @@ def record(
     # компания/название из vacancies, если не переданы
     if not (company or "").strip() or not (title or "").strip():
         for r in storage.load_vacancies():
-            if (r.get("id") or "").strip() == vacancy_id:
+            same_source = (r.get("source") or DEFAULT_SOURCE).strip() == source
+            if (r.get("id") or "").strip() == vacancy_id and same_source:
                 if not (company or "").strip():
                     company = (r.get("компания") or "").strip()
                 if not (title or "").strip():
@@ -79,14 +85,16 @@ def record(
 
     cooldown = int(cfg.get("applications", {}).get("reapply_cooldown_days", 30))
 
-    # 2. applications — строка (вакансия_id, резюме, дата)
-    key_row = {"вакансия_id": vacancy_id, "резюме": resume, "дата": dstr}
+    # 2. applications — строка (source, вакансия_id, резюме, дата)
+    key_row = {"source": source, "вакансия_id": vacancy_id,
+               "резюме": resume, "дата": dstr}
     existing: dict | None = None
     for r in storage.load_applications():
         if application_key(r) == application_key(key_row):
             existing = r
             break
     app_row: dict = {
+        "source": source,
         "вакансия_id": vacancy_id,
         "резюме": resume,
         "дата": dstr,
@@ -113,12 +121,13 @@ def record(
             break
 
     # 3. vacancies — статус «отклик» (только вперёд), даты
-    vac = storage.find_vacancy(vacancy_id, resume)
+    vac = storage.find_vacancy(vacancy_id, resume, source)
     old_status = (vac.get("статус") or "").strip() if vac else ""
     new_status = advance_status(
         old_status, "отклик",
         VACANCY_STATUS_RANK, TERMINAL_VACANCY_STATUSES)
     vac_row: dict = {
+        "source": source,
         "id": vacancy_id,
         "резюме": resume,
         "компания": (company or "").strip(),
@@ -135,6 +144,7 @@ def record(
         "status": "ok",
         "guard": guard,
         "application": {
+            "source": source,
             "вакансия_id": vacancy_id,
             "резюме": resume,
             "дата": dstr,
@@ -142,6 +152,7 @@ def record(
             "статус": (app_final or {}).get("статус", ""),
         },
         "vacancy": {
+            "source": source,
             "id": vacancy_id,
             "резюме": resume,
             "created": vcreated,
@@ -164,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--customization", default="")
     ap.add_argument("--date", default="",
                     help="дата отклика YYYY-MM-DD (по умолчанию сегодня)")
+    ap.add_argument("--source", default=DEFAULT_SOURCE,
+                    help="источник вакансии (по умолчанию hh)")
     ap.add_argument("--data-dir", default=None, help="Каталог данных (по умолчанию <root>/data)")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
@@ -172,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = record(args.vacancy_id, args.resume, args.company, args.title,
                         args.hypothesis, args.customization, args.date,
-                        ws.storage, ws.config)
+                        ws.storage, ws.config, source=args.source)
 
         if args.json:
             print(json.dumps(result, ensure_ascii=False))

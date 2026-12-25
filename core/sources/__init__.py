@@ -14,13 +14,14 @@ from core.sources.base import (
     SourceError,
     SourceNotSupported,
 )
+from core.sources.habr import HabrSource
 from core.sources.hh import HHSource
 from core.sources.manual import ManualSource
 
 __all__ = [
     "DEFAULT_SOURCE", "SEARCH_FIELDS", "DETAIL_FIELDS",
     "JobSource", "SourceError", "SourceNotSupported",
-    "HHSource", "ManualSource", "get_source",
+    "HHSource", "HabrSource", "ManualSource", "get_source",
 ]
 
 
@@ -28,11 +29,14 @@ def get_source(name: str, **config: Any) -> JobSource:
     """Фабрика источников: `name` -> экземпляр JobSource.
 
     `hh`/`"hh"` — HHSource (аргументы config пробрасываются в конструктор);
+    `habr` — HabrSource (career.habr.com, HTML-поиск/детали, отклики вручную);
     `manual` — ManualSource. Неизвестное имя -> SourceError.
     """
     key = name.strip().lower()
     if key in ("hh", DEFAULT_SOURCE):
         return HHSource(**config)
+    if key == "habr":
+        return HabrSource(**config)
     if key == "manual":
         return ManualSource()
     raise SourceError(f"неизвестный источник: {name!r}")

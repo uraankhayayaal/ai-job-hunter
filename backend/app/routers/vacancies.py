@@ -116,19 +116,26 @@ def apply_to_vacancy(
     body: ApplyRequest,
     storage: SqlStorage = Depends(get_user_storage),
     settings: Settings = Depends(get_settings),
+    source: str = Query(DEFAULT_SOURCE, description="Источник вакансии (hh/habr)"),
 ) -> dict:
-    """Явный отклик (guard_check до отклика). CDP — через общий браузер."""
+    """Явный отклик (guard_check до отклика). CDP — через общий браузер.
+
+    `manual=true` — ручной режим (отклик сделан на сайте, например habr):
+    source.apply не вызывается, только guard + фиксация в БД.
+    """
     cfg = load_process_config()
-    source = build_source(storage, settings, config=cfg)
+    src = build_source(storage, settings, config=cfg, name=source)
     result = perform_apply(
         storage,
-        source,
+        src,
         cfg,
         vacancy_id,
         body.resume,
         letter=body.letter,
         hypothesis=body.hypothesis,
         customization=body.customization,
+        source_name=source,
+        manual=body.manual,
     )
     st = result["status"]
     if st == "not_found":

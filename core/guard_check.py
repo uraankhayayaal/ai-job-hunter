@@ -19,6 +19,7 @@ import sys
 from datetime import date, timedelta
 
 from core.dates import parse_date
+from core.models import DEFAULT_SOURCE
 from core.profile import company_is_excluded
 from core.storage.base import Storage
 from core.workspace import Workspace
@@ -30,10 +31,15 @@ def run_checks(
     today: date,
     storage: Storage,
     cfg: dict,
+    source: str = DEFAULT_SOURCE,
 ) -> dict:
-    """Все проверки гварда. today — datetime.date. Возвращает payload (dict)."""
+    """Все проверки гварда. today — datetime.date. Возвращает payload (dict).
+
+    `source` — источник вакансии (ключ (source, id)); отклики/вакансии других
+    источников с тем же id не учитываются."""
     vid = str(vid or "").strip()
     company = (company or "").strip()
+    source = (source or DEFAULT_SOURCE).strip() or DEFAULT_SOURCE
 
     if not vid and not company:
         return {"status": "error", "summary": {},
@@ -42,10 +48,13 @@ def run_checks(
     vac_rows = storage.load_vacancies()
     app_rows = storage.load_applications()
 
+    def _same_source(r: dict) -> bool:
+        return (r.get("source") or DEFAULT_SOURCE).strip() == source
+
     # resolve company from vacancies if not provided
     if not company and vid:
         for r in vac_rows:
-            if (r.get("id") or "").strip() == vid:
+            if (r.get("id") or "").strip() == vid and _same_source(r):
                 company = (r.get("компания") or "").strip()
                 break
 
@@ -74,7 +83,8 @@ def run_checks(
         checks["existing_application"] = {"passed": True, "reason": "skipped: no --vacancy-id"}
         checks["cooldown"] = {"passed": True, "reason": "skipped: no --vacancy-id"}
     else:
-        apps = [r for r in app_rows if (r.get("вакансия_id") or "").strip() == vid]
+        apps = [r for r in app_rows
+                if (r.get("вакансия_id") or "").strip() == vid and _same_source(r)]
         cooldown = int(cfg.get("applications", {}).get("reapply_cooldown_days", 30))
         if not apps:
             checks["existing_application"] = {"passed": True, "reason": None}
@@ -84,7 +94,7 @@ def run_checks(
             latest = max(dates) if dates else None
             rnb = None
             for r in vac_rows:
-                if (r.get("id") or "").strip() == vid:
+                if (r.get("id") or "").strip() == vid and _same_source(r):
                     rnb = parse_date(r.get("повтор_не_ранее"))
                     break
             cands: list[date] = []
