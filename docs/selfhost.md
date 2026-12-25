@@ -118,6 +118,8 @@ BYO-LLM: пользователь задаёт свой провайдер/мо�
 - **Алерты** (опционально): пороги по капчам/ошибкам за окно + кулдаун; каналы
   Telegram и/или email. Включается `ALERTS_ENABLED=true` + заполнение
   `ALERTS_TELEGRAM_*` и/или `ALERTS_SMTP_*` (см. `.env.selfhost.example`).
+  Тот же SMTP (`ALERTS_SMTP_*`) используется для писем восстановления пароля
+  (`PASSWORD_RESET_TTL_MINUTES`, `FRONTEND_BASE_URL`).
 
 ## Бэкапы и восстановление (DR)
 

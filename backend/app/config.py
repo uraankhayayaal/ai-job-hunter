@@ -73,6 +73,12 @@ class Settings(BaseSettings):
     # датой «Обновлено» на странице /tos.
     tos_version: str = "2026-12-25"
 
+    # --- Восстановление пароля (этап 5): TTL токена (минуты) и базовый URL
+    # фронтенда для ссылки в письме ({frontend_base_url}/reset-password?token=…).
+    # Письма уходят тем же SMTP, что и алерты (ALERTS_SMTP_*).
+    password_reset_ttl_minutes: int = 60
+    frontend_base_url: str = "http://localhost:3000"
+
     # --- браузер (CDP)
     browser_cdp_url: str = "http://127.0.0.1:9222"
     # Пул браузеров на пользователя (этап 4): изолированные Playwright-контексты

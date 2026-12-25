@@ -229,6 +229,15 @@ a:hover {
   margin-bottom: 1rem;
 }
 
+/* Ссылка «Забыли пароль?» в форме входа */
+.forgot-line {
+  margin: -0.5rem 0 1rem;
+  text-align: right;
+}
+.forgot-link {
+  font-size: 0.85rem;
+}
+
 /* ------------------------------------------------------------- ЛК shell */
 .lk-shell {
   display: flex;

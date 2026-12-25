@@ -56,6 +56,11 @@ export default function LoginPage() {
             required
           />
         </div>
+        <p className="forgot-line">
+          <Link href="/reset-password" className="forgot-link">
+            Забыли пароль?
+          </Link>
+        </p>
         <button className="btn btn-primary btn-block" disabled={busy}>
           {busy ? "Входим…" : "Войти"}
         </button>

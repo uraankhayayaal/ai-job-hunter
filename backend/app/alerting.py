@@ -9,15 +9,14 @@ AlertService проверяет превышение порога событий
 from __future__ import annotations
 
 import logging
-import smtplib
 import time
 from collections.abc import Callable
-from email.message import EmailMessage
 from typing import Any
 
 import httpx
 
 from backend.app.config import Settings
+from backend.app.email_service import send_email
 from core.metrics import (
     EVENT_CAPTCHA,
     EVENT_RAM_PRESSURE,
@@ -194,30 +193,9 @@ def _telegram_sender(settings: Settings) -> Sender:
 
 def _email_sender(settings: Settings) -> Sender:
     def send(text: str) -> None:
-        msg = EmailMessage()
-        msg["Subject"] = "JobHunter: алерт мониторинга"
-        msg["From"] = settings.alerts_smtp_from or settings.alerts_smtp_user
-        msg["To"] = settings.alerts_smtp_to
-        msg.set_content(text)
-        if settings.alerts_smtp_port == 465:
-            with smtplib.SMTP_SSL(
-                settings.alerts_smtp_host, settings.alerts_smtp_port, timeout=10
-            ) as smtp:
-                _smtp_send(smtp, settings, msg)
-        else:
-            with smtplib.SMTP(
-                settings.alerts_smtp_host, settings.alerts_smtp_port, timeout=10
-            ) as smtp:
-                smtp.starttls()
-                _smtp_send(smtp, settings, msg)
+        send_email(settings, settings.alerts_smtp_to, "JobHunter: алерт мониторинга", text)
 
     return send
-
-
-def _smtp_send(smtp: smtplib.SMTP, settings: Settings, msg: EmailMessage) -> None:
-    if settings.alerts_smtp_user:
-        smtp.login(settings.alerts_smtp_user, settings.alerts_smtp_password)
-    smtp.send_message(msg)
 
 
 __all__ = ["AlertService", "Sender", "build_senders", "notify_relogin"]

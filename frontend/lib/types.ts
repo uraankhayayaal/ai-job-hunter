@@ -13,6 +13,10 @@ export interface TokenResponse {
   token_type: string;
 }
 
+export interface PasswordResetResponse {
+  message: string;
+}
+
 export interface ErrorBody {
   code: string;
   message: string;

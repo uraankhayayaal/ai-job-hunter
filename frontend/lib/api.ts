@@ -22,6 +22,7 @@ import type {
   MonitoringMetrics,
   MonitoringStatus,
   Paginated,
+  PasswordResetResponse,
   Preferences,
   PreferencesUpdate,
   ProfileUpdate,
@@ -195,6 +196,10 @@ export const api = {
     apiPost<TokenResponse>("/auth/login", { email, password }),
   me: () => apiGet<UserOut>("/auth/me"),
   deleteAccount: () => apiDelete<void>("/auth/account"),
+  requestPasswordReset: (email: string) =>
+    apiPost<PasswordResetResponse>("/auth/password/reset/request", { email }),
+  confirmPasswordReset: (token: string, password: string) =>
+    apiPost<PasswordResetResponse>("/auth/password/reset/confirm", { token, password }),
 
   // dashboard
   dashboard: () => apiGet<Dashboard>("/dashboard"),

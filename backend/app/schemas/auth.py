@@ -63,3 +63,25 @@ class UserOut(BaseModel):
     created_at: datetime
     consent_at: datetime | None = None
     consent_tos_version: str | None = None
+
+
+class PasswordResetRequest(BaseModel):
+    """Запрос ссылки на восстановление пароля (email)."""
+
+    email: str
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        return _validate_email(v)
+
+
+class PasswordResetConfirmRequest(BaseModel):
+    """Подтверждение: токен из письма + новый пароль."""
+
+    token: str = Field(min_length=16, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class PasswordResetResponse(BaseModel):
+    message: str
