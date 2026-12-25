@@ -18,8 +18,17 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
+from backend.app.alerting import AlertService
 from core.cycle import OnStep, run_cycle
 from core.jobs import JobError, JobStore
+from core.metrics import (
+    EVENT_CAPTCHA,
+    EVENT_JOB_DONE,
+    EVENT_JOB_FAILED,
+    EVENT_SOURCE_ERROR,
+    MetricsStore,
+    source_from_error,
+)
 from core.sources.base import CaptchaError, SourceError
 from core.sql_schema import jobs
 
@@ -93,12 +102,22 @@ class JobRunner:
         *,
         max_workers: int = 1,
         cycle_fn: CycleFn | None = None,
+        metrics: MetricsStore | None = None,
+        alerts: AlertService | None = None,
     ):
         self.engine = engine
         self._cycle_fn = cycle_fn or default_cycle_fn
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="job")
         self._lock = threading.Lock()
         self._inflight: set[int] = set()
+        # Мониторинг (этап 9, секция 3): события в system_events + алерты.
+        # По умолчанию — из engine и настроек; инжектятся в тестах.
+        self._metrics = metrics or MetricsStore(engine)
+        if alerts is None:
+            from backend.app.config import get_settings
+
+            alerts = AlertService(get_settings(), self._metrics)
+        self._alerts = alerts
 
     # ------------------------------------------------------------- управление
     def submit(self, job_id: int) -> None:
@@ -115,6 +134,7 @@ class JobRunner:
     # ------------------------------------------------------------- выполнение
     def _run(self, job_id: int) -> None:
         store: JobStore | None = None
+        user_id: int | None = None
         try:
             with self.engine.connect() as conn:
                 row = conn.execute(
@@ -133,15 +153,36 @@ class JobRunner:
                 store.emit_event(job_id, step, {"resume": resume, **payload})
                 if resume is not None:
                     store.set_current_step(job_id, f"{resume}:{step}")
+                if step == "error":
+                    # ошибка источника в цикле: источник уже в payload
+                    self._record(
+                        EVENT_SOURCE_ERROR,
+                        source=payload.get("source"),
+                        user_id=user_id,
+                        detail={"error": payload.get("error"), "resume": resume},
+                    )
 
             report = self._cycle_fn(user_id, params, self.engine, on_step)
             store.finish(job_id, "done", result=report)
+            self._record(EVENT_JOB_DONE, user_id=user_id)
         except CaptchaError as exc:
             logger.warning("джоб %s: капча: %s", job_id, exc)
+            self._record(
+                EVENT_CAPTCHA,
+                source=source_from_error(str(exc)),
+                user_id=user_id,
+                detail={"error": str(exc)},
+            )
             if store is not None:
                 store.finish(job_id, "needs_captcha", error=str(exc))
         except SourceError as exc:
             logger.error("джоб %s: ошибка источника: %s", job_id, exc)
+            self._record(
+                EVENT_SOURCE_ERROR,
+                source=source_from_error(str(exc)),
+                user_id=user_id,
+                detail={"error": str(exc)},
+            )
             if store is not None:
                 self._fail(store, job_id, str(exc))
         except JobError as exc:
@@ -149,11 +190,37 @@ class JobRunner:
             logger.warning("джоб %s: конфликт состояния: %s", job_id, exc)
         except Exception as exc:  # noqa: BLE001 — не убиваем поток
             logger.exception("джоб %s: неожиданная ошибка", job_id)
+            self._record(
+                EVENT_JOB_FAILED,
+                user_id=user_id,
+                detail={"error": str(exc)},
+            )
             if store is not None:
                 self._fail(store, job_id, f"непредвиденная ошибка: {exc}")
         finally:
             with self._lock:
                 self._inflight.discard(job_id)
+
+    def _record(
+        self,
+        event_type: str,
+        *,
+        source: str | None = None,
+        user_id: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Событие метрик + проверка алерта. Сбой не ломает выполнение джоба."""
+        try:
+            self._metrics.record(
+                event_type, source=source, user_id=user_id, detail=detail
+            )
+        except Exception:  # noqa: BLE001 — метрики не критичны для джоба
+            logger.exception("не удалось записать событие метрик %s", event_type)
+            return
+        try:
+            self._alerts.maybe_alert(event_type, source)
+        except Exception:  # noqa: BLE001 — сбой алерта не роняет джоб
+            logger.exception("сбой проверки алерта для %s", event_type)
 
     def _fail(self, store: JobStore, job_id: int, error: str) -> None:
         job = store.get_job(job_id)

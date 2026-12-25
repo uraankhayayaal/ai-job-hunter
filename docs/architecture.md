@@ -206,3 +206,29 @@ service в browser-контейнере (`infra/docker/browser/control_service.p
 Точка роста (этап 9): пул контейнеров (по 1 Chromium) с очередью задач в
 Redis — интерфейс `BrowserPool` (`with_context`/`store_state`/`evict_idle`)
 не меняется, меняется только транспорт (CDP-URL на контейнер).
+
+## 12. Мониторинг и алерты (этап 9)
+
+**Решение:** события фиксируются в Postgres (`system_events`), агрегация —
+`core/metrics.py` (`MetricsStore`), алерты — `backend/app/alerting.py`
+(`AlertService`), статус — публичный роутер `/monitoring/*` + страница `/status`.
+
+Обоснование:
+- События в БД (а не в памяти): переживают перезапуск api, дают историю и
+  агрегацию за окно; источник правды — тот же Postgres, что и jobs.
+- `MetricsStore` в `core` (без fastapi): переиспользуем в self-host и в
+  legacy-режиме; контракт import-linter соблюдён.
+- Захуки в `JobRunner._run` (`_record`): сбой записи метрики/алерта НЕ влияет
+  на выполнение джоба (try/except вокруг `_record`).
+- Алерты: пороги по типу события (captcha / source_error) за окно + кулдаун
+  (in-memory, сбрасывается при рестарте). Каналы — инжектируемые senders
+  (telegram/email); сбой канала не роняет сервис.
+- Статус-эндпоинты публичные (без авторизации): `/monitoring/status`
+  (БД, CDP, пул, alerts_enabled, uptime), `/monitoring/metrics?window_minutes`,
+  `/monitoring/events?limit`. Страница `/status` — client component,
+  автообновление 30 c.
+
+События (`event_type`): `captcha`, `source_error`, `job_done`, `job_failed`,
+`alert_sent`. `source` — источник (hh/habr/getmatch/unknown), извлекается из
+текста ошибки (`source_from_error`). Точка роста: вынос агрегации в отдельный
+процесс/материализованные представления при росте объёма событий.

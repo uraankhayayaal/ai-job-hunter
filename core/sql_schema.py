@@ -302,6 +302,28 @@ receipts = Table(
            nullable=False, server_default=func.now(), onupdate=func.now()),
 )
 
+# --- Мониторинг (этап 9, секция 3): append-only журнал событий системы.
+# event_type: captcha / source_error / job_done / job_failed / alert_sent.
+# source — каноническое имя источника (hh/habr/getmatch/browser) или NULL
+# (не определено). user_id — пользователь, чей цикл породил событие (NULL —
+# системные события). detail — свободный JSON (error-строка, resume, count).
+# Только дописывать: история для метрик (частота капч/ошибок) и алертов.
+system_events = Table(
+    "system_events", core_metadata,
+    Column("id", Integer(), primary_key=True, autoincrement=True),
+    Column("event_type", String(32), nullable=False),
+    Column("source", String(16)),
+    Column("user_id", Integer()),
+    Column("detail", JSON()),
+    Column("created_at", DateTime(timezone=True),
+           nullable=False, server_default=func.now()),
+)
+Index("ix_system_events_created_at", system_events.c.created_at)
+Index(
+    "ix_system_events_type_created",
+    system_events.c.event_type, system_events.c.created_at,
+)
+
 __all__ = [
     "NAMING_CONVENTION",
     "core_metadata",
@@ -323,4 +345,5 @@ __all__ = [
     "token_balance",
     "processed_payments",
     "receipts",
+    "system_events",
 ]

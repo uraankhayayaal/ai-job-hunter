@@ -24,6 +24,7 @@ from backend.app.routers import (
     dashboard,
     hh,
     jobs,
+    monitoring,
     profile,
     research,
     resumes,
@@ -73,6 +74,7 @@ def create_app(runner: JobRunner | None = None) -> FastAPI:
     app.include_router(billing.router)
     app.include_router(hh.router)
     app.include_router(analytics.router)
+    app.include_router(monitoring.router)
 
     @app.get("/healthz")
     def healthz() -> dict:

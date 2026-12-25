@@ -17,6 +17,9 @@ import type {
   LLMSettingsUpdate,
   LLMSettingsView,
   LLMTestResult,
+  MonitoringEvent,
+  MonitoringMetrics,
+  MonitoringStatus,
   Paginated,
   Preferences,
   PreferencesUpdate,
@@ -277,6 +280,13 @@ export const api = {
   startSidecar: () => apiPost<SidecarStartResult>("/hh/sidecar"),
   stopSidecar: () => apiDelete<{ stopped: boolean }>("/hh/sidecar"),
   syncSidecar: () => apiPost<SidecarSyncResult>("/hh/sidecar/sync"),
+
+  // monitoring (публичные, без auth)
+  getStatus: () => apiGet<MonitoringStatus>("/monitoring/status"),
+  getMetrics: (windowMinutes = 60) =>
+    apiGet<MonitoringMetrics>(`/monitoring/metrics${qs({ window_minutes: windowMinutes })}`),
+  getEvents: (limit = 50) =>
+    apiGet<{ items: MonitoringEvent[]; total: number }>(`/monitoring/events${qs({ limit })}`),
 };
 
 export type { JobEvent };

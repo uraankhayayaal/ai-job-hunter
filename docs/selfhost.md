@@ -69,6 +69,20 @@ BYO-LLM: пользователь задаёт свой провайдер/мо�
 лимит `LLM_DAILY_TOKEN_LIMIT` (0 = без лимита) действует как защита от
 случайного расхода.
 
+## Мониторинг и алерты
+
+Доступно в обоих режимах (SaaS и self-host):
+
+- **Статус-страница** `/status` (публичная, без авторизации): здоровье БД,
+  браузера CDP и пула, метрики за окно, последние события. Автообновление 30 c.
+- **API** (публичные): `GET /monitoring/status`, `GET /monitoring/metrics?window_minutes=60`,
+  `GET /monitoring/events?limit=50`.
+- **События**: частота капч, ошибки источников (hh/habr/getmatch), завершение/сбой
+  циклов — в таблице `system_events`.
+- **Алерты** (опционально): пороги по капчам/ошибкам за окно + кулдаун; каналы
+  Telegram и/или email. Включается `ALERTS_ENABLED=true` + заполнение
+  `ALERTS_TELEGRAM_*` и/или `ALERTS_SMTP_*` (см. `.env.selfhost.example`).
+
 ## Отличия от SaaS
 
 | | SaaS (`BILLING_ENABLED=true`) | Self-host (`BILLING_ENABLED=false`) |

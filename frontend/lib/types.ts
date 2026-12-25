@@ -404,3 +404,43 @@ export interface TopupPayment extends BillingPayment {
 export type SubscribeResult =
   | { already_pro: true; subscription: BillingSubscription }
   | { already_pro?: false } & BillingPayment;
+
+// ------------------------------------------------------------- monitoring
+export interface MonitoringPoolStats {
+  active: number;
+  users: number[];
+  evicted_total: number;
+  errors_total: number;
+}
+
+export interface MonitoringBrowserStatus {
+  cdp_url: string;
+  reachable: boolean;
+  pool_enabled: boolean;
+  pool?: MonitoringPoolStats;
+}
+
+export interface MonitoringStatus {
+  status: "ok" | "degraded";
+  database: boolean;
+  browser: MonitoringBrowserStatus;
+  alerts_enabled: boolean;
+  uptime_s: number;
+  checked_at: string;
+}
+
+export interface MonitoringMetrics {
+  window_minutes: number;
+  totals: Record<string, number>;
+  by_source: Record<string, Record<string, number>>;
+  generated_at: string;
+}
+
+export interface MonitoringEvent {
+  id: number;
+  event_type: string;
+  source: string | null;
+  user_id: number | null;
+  detail: Record<string, unknown> | null;
+  created_at: string;
+}

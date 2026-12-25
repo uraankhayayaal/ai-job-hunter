@@ -8,6 +8,7 @@
 > Инкремент 4 (UI «Тариф и оплата»): готово — страница `/lk/billing` + `BillingPanel` (тариф/лимиты/баланс, покупка Pro и топ-апов → редирект в ЮKassa, автообновление после возврата), `pro_price_rub` в `/billing/subscription`, `billing_return_url` → `/lk/billing`
 > Инкремент 5 (фискальные чеки 54-ФЗ): готово — чек на успешный платёж (webhook → ЮKassa Receipts API), таблица `receipts` (дедуп по payment_id, status pending/sent/failed), email покупателя из users, сбой чека не ломает обработку платежа
 > Инкремент 6 (open-core / self-host): готово — флаг `BILLING_ENABLED` (self-host: безлимит, шлюз выключен), обход лимитов (`backend/app/limits.py`), billing-роутер адаптирован (синтетическая pro-подписка, пустые пакеты, 503 на subscribe/topup/webhook), фронтенд «Self-host» (бейдж, ∞ резюме, без Pro/топ-апов), `LICENSE` (MIT) + проприетарные маркеры в billing-файлах, `.env.selfhost.example` + `docs/selfhost.md`, тесты self-host/SaaS
+> Инкремент 7 (мониторинг и алерты): готово — таблица `system_events` (миграция 0013) + `core/metrics.py` (MetricsStore: record/summary/recent/count_in_window, source_from_error), захуки `runner.py` (captcha/source_error/job_done/job_failed → метрики + алерты), `backend/app/alerting.py` (AlertService: пороги + кулдаун, каналы telegram/email, build_senders), публичный роутер `/monitoring/{status,metrics,events}` (без авторизации), статус-страница `/status` (frontend, автообновление 30 c), настройки `alerts_*` в `.env.example`/`.env.selfhost.example`, тесты (test_metrics, test_alerting, test_monitoring_api, frontend status)
 
 ## Цель
 
@@ -32,8 +33,8 @@
 - [x] Флаг `BILLING_ENABLED` (self-host): безлимит (обход лимитов через `limits.py`), шлюз выключен (503 на платежи/webhook), синтетическая pro-подписка, фронтенд «Self-host»
 
 ### 3. Мониторинг и алерты
-- [ ] Частота капч, ошибки hh.ru/habr/getmatch, здоровье пула браузеров
-- [ ] Алерты (telegram/email), статус-страницы
+- [x] Частота капч, ошибки hh.ru/habr/getmatch, здоровье пула браузеров — `system_events` + `MetricsStore` (captcha/source_error/job_done/job_failed), `/monitoring/status` (БД, CDP, пул)
+- [x] Алерты (telegram/email), статус-страницы — `AlertService` (пороги + кулдаун, каналы telegram/email) + публичная `/status` (автообновление 30 c)
 
 ### 4. Масштабирование и надёжность
 - [ ] Горизонтальные воркеры (очередь Redis, SSE через pub/sub)
@@ -47,7 +48,7 @@
 ## Критерии приёмки
 - [ ] Пользователь может оформить подписку и оплатить; лимиты по тарифу работают
 - [ ] Self-host-установка с чистого сервера < 1 часа
-- [ ] Мониторинг: частота капч/ошибки пула видны, алерты срабатывают
+- [x] Мониторинг: частота капч/ошибки пула видны (`/status`, `/monitoring/*`), алерты срабатывают (тесты AlertService)
 - [ ] Восстановление из бэкапа проверено
 
 ## Риски и заметки

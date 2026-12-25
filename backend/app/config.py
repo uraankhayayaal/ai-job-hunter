@@ -123,6 +123,26 @@ class Settings(BaseSettings):
         ]
     )
 
+    # --- Мониторинг и алерты (этап 9, секция 3): события пишутся в
+    # system_events (core/metrics.py); алерты — при превышении порога за окно
+    # (с кулдауном на повтор). alerts_enabled=false (дефолт) — только сбор
+    # метрик, без отправки. Каналы: Telegram (бот) и/или email (SMTP).
+    alerts_enabled: bool = False
+    alert_window_minutes: int = 60
+    alert_cooldown_minutes: int = 30
+    alert_captcha_threshold: int = 3
+    alert_source_error_threshold: int = 5
+    # Telegram-бот (ALERTS_TELEGRAM_BOT_TOKEN + ALERTS_TELEGRAM_CHAT_ID).
+    alerts_telegram_bot_token: str = ""
+    alerts_telegram_chat_id: str = ""
+    # Email (SMTP): хост/порт/логин/пароль + отправитель/получатель.
+    alerts_smtp_host: str = ""
+    alerts_smtp_port: int = 587
+    alerts_smtp_user: str = ""
+    alerts_smtp_password: str = ""
+    alerts_smtp_from: str = ""
+    alerts_smtp_to: str = ""
+
     @model_validator(mode="after")
     def _check_secrets(self) -> "Settings":
         if self.env == "prod":
