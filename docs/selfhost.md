@@ -37,17 +37,24 @@ Node.js 22+, аккаунт hh.ru.
    python3 infra/scripts/gen_secrets.py --file .env.dev
    ```
    При конфликте портов на хосте поменяйте `WEB_PORT`/`API_PORT`/`POSTGRES_PORT`.
-3. **Поднимите стек**:
-   ```bash
-   docker compose up -d
-   ```
-    Сервисы: `web` (:3000), `api` (:8000), `worker` (Celery-воркеры джобов),
-    `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с
-    CDP `:9222`). Проверка: `docker compose ps` (healthy),
-    `curl localhost:8000/healthz`. Режим исполнения джобов — `RUNNER_MODE`
-    в `.env.dev`: `process` (дефолт, джобы исполняет api, worker простаивает)
-    или `celery` (горизонтальные воркеры, очередь Redis; см.
-    `docs/architecture.md` §14).
+3. **Поднимите стек** (все команды `docker compose` используют `--env-file .env.dev` —
+     почему — в примечании ниже):
+    ```bash
+    docker compose --env-file .env.dev up -d
+    ```
+     Сервисы: `web` (:3000), `api` (:8000), `worker` (Celery-воркеры джобов),
+     `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с
+     CDP `:9222`). Проверка: `docker compose --env-file .env.dev ps` (healthy),
+     `curl localhost:8000/healthz`. Режим исполнения джобов — `RUNNER_MODE`
+     в `.env.dev`: `process` (дефолт, джобы исполняет api, worker простаивает)
+     или `celery` (горизонтальные воркеры, очередь Redis; см.
+     `docs/architecture.md` §14).
+
+    > **Почему `--env-file .env.dev`:** интерполяция compose (`${VAR:-}` в блоках
+    > `environment:`, `ports:`, `volumes:`) читает переменные shell и файл `.env`,
+    > но **не** цель `env_file`. Без флага `JWT_SECRET`/`FERNET_KEY` будут пустыми,
+    > порты и `POSTGRES_PASSWORD` — значениями по умолчанию, пути профиля браузера —
+    > `/home/ayaal/...`.
 4. **Настройте Playwright MCP**: подключите к браузеру через
    `--cdp-endpoint http://localhost:9222` (не запускает свой; логин hh.ru
    сохраняется в профиле между сессиями).
@@ -161,7 +168,7 @@ python3 infra/scripts/backup.py verify --from /var/backups/hh/backup-YYYYmmdd-HH
 
 ### Восстановление
 
-1. Остановите стек: `docker compose down` (api/browser не должны писать в БД/профиль).
+1. Остановите стек: `docker compose --env-file .env.dev down` (api/browser не должны писать в БД/профиль).
 2. Восстановите базу:
    ```bash
    python3 infra/scripts/backup.py restore --from /var/backups/hh/backup-... --components postgres
@@ -171,7 +178,7 @@ python3 infra/scripts/backup.py verify --from /var/backups/hh/backup-YYYYmmdd-HH
    ```bash
    python3 infra/scripts/backup.py restore --from /var/backups/hh/backup-... --components browser
    ```
-4. Поднимите стек: `docker compose up -d`.
+4. Поднимите стек: `docker compose --env-file .env.dev up -d`.
 
 Перед восстановлением проверьте бэкап через `verify`. Компоненты восстанавливаются
 выборочно (`--components postgres,browser`); по умолчанию — все из manifest.

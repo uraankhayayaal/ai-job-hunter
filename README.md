@@ -74,7 +74,7 @@
    git clone <repo-url> && cd ai-job-hunter
    ```
 2. **Создайте env-файл**: `cp .env.example .env.dev` (при конфликте портов на хосте поменяйте `WEB_PORT`/`API_PORT`/`POSTGRES_PORT`; секреты: `python3 infra/scripts/gen_secrets.py --file .env.dev`).
-3. **Поднимите стек**: `docker compose up -d` — сервисы `web` (:3000), `api` (:8000), `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с CDP `:9222`, профиль `~/.pw-mcp-profile`). Проверка: `docker compose ps` (healthy), `curl localhost:8000/healthz`.
+3. **Поднимите стек**: `docker compose --env-file .env.dev up -d` — сервисы `web` (:3000), `api` (:8000), `postgres`, `redis`, `browser` (Xvfb `:99` + x11vnc `:5901` + Chromium с CDP `:9222`, профиль `~/.pw-mcp-profile`). Проверка: `docker compose --env-file .env.dev ps` (healthy), `curl localhost:8000/healthz`. Все команды `docker compose` — с `--env-file .env.dev` (интерполяция compose не читает цель `env_file`; без флага секреты/порты/пути — дефолты).
 4. **Настройте Playwright MCP**: подключите к браузеру через `--cdp-endpoint http://localhost:9222` (не запускает свой; логин hh.ru сохраняется в профиле между сессиями).
 5. **Залогиньтесь в hh.ru** в этом профиле (через агента или вручную).
 6. **Создайте персональные файлы** — попросите агента выполнить скилл `hh-init`: он создаст `data/PROFILE.md`, `data/*.csv`, `data/*.md` из шаблонов `*.example.*`.

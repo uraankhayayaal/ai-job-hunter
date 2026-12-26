@@ -156,8 +156,8 @@
 **SaaS (dev):**
 - `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"` — локальное окружение (PEP 668: без venv pip не ставит).
 - `.venv/bin/ruff check .` / `.venv/bin/mypy` / `.venv/bin/lint-imports` / `.venv/bin/pytest` — качество и тесты (testpaths=tests).
-- `cp .env.example .env.dev && docker compose up -d` — полный стек (web/api/postgres/redis/browser); dev-оверрайды: `-f docker-compose.yml -f docker-compose.dev.yml`.
-- `docker compose ps` (healthy), `curl localhost:8000/healthz`, `curl localhost:8000/readyz` — проверка.
+- `cp .env.example .env.dev && docker compose --env-file .env.dev up -d` — полный стек (web/api/postgres/redis/browser); dev-оверрайды: `-f docker-compose.yml -f docker-compose.dev.yml`. Все команды `docker compose` — с `--env-file .env.dev` (интерполяция compose не читает цель `env_file`; без флага секреты/порты/пути — дефолты).
+- `docker compose --env-file .env.dev ps` (healthy), `curl localhost:8000/healthz`, `curl localhost:8000/readyz` — проверка.
 - `python3 infra/scripts/gen_secrets.py --file .env.prod` — секреты.
 
 **Личный пайплайн:**
@@ -208,12 +208,12 @@
 
 | Компонент | Назначение | Проверка |
 |---|---|---|
-| `browser` (контейнер) | Xvfb :99 + x11vnc :5901 + Chromium CDP :9222 | `python3 scripts/cdp_actions.py status` (exit 0 = работает); `docker compose ps` (healthy) |
+| `browser` (контейнер) | Xvfb :99 + x11vnc :5901 + Chromium CDP :9222 | `python3 scripts/cdp_actions.py status` (exit 0 = работает); `docker compose --env-file .env.dev ps` (healthy) |
 
-Запуск (после перезагрузки/впервые): `cd /home/ayaal/app/ai-job-hunter && docker compose up -d` (автозапуск: `restart: unless-stopped`). Логи: `docker logs browser`. Перезапуск: `docker compose restart` (смена конфига — `up -d --force-recreate`).
+Запуск (после перезагрузки/впервые): `cd /home/ayaal/app/ai-job-hunter && docker compose --env-file .env.dev up -d` (автозапуск: `restart: unless-stopped`). Логи: `docker logs browser`. Перезапуск: `docker compose --env-file .env.dev restart` (смена конфига — `--env-file .env.dev up -d --force-recreate`).
 Миграция со старого контейнера `hh-browser`: остановить его, поднять сервис `browser` (тот же образ и mounts), проверить CDP `curl localhost:9222/json/version`.
 Капча (exit 2) → решить вручную через VNC (Remmina), затем повторить команду.
 Один профиль браузера на всё окружение: не запускать второй Chromium на `~/.pw-mcp-profile` (lock-конфликт).
-Старые systemd-юниты — disabled + masked (файлы в `~/.config/systemd/user.bak/`); откат: `docker compose down && systemctl --user unmask xvfb x11vnc hh-browser && mv ~/.config/systemd/user.bak/{xvfb,hh-browser,x11vnc}.service ~/.config/systemd/user/ && systemctl --user enable --now xvfb x11vnc hh-browser`.
+Старые systemd-юниты — disabled + masked (файлы в `~/.config/systemd/user.bak/`); откат: `docker compose --env-file .env.dev down && systemctl --user unmask xvfb x11vnc hh-browser && mv ~/.config/systemd/user.bak/{xvfb,hh-browser,x11vnc}.service ~/.config/systemd/user/ && systemctl --user enable --now xvfb x11vnc hh-browser`.
 
 Sandbox: Ubuntu 24.04+/AppArmor блокирует unprivileged user namespaces (ошибка «No usable sandbox!») — в `entrypoint.sh` стоит `--no-sandbox` (выделенный автоматизационный браузер в контейнере).

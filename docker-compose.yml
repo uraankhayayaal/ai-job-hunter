@@ -1,6 +1,9 @@
 name: ai-job-hunter
 
 # Активный env-файл: ${ENV_FILE:-.env.dev} (cp .env.example .env.dev).
+# Все команды docker compose — с --env-file .env.dev: интерполяция (${VAR:-}
+# в environment:/ports:/volumes:) читает shell/.env, а не цель env_file
+# (без флага секреты пустые, порты/пути — значения по умолчанию).
 # api и browser — network_mode: host (Chrome 136+ биндит CDP только на loopback);
 # postgres/redis/web — bridge. api ходит в pg/redis через localhost (host-сеть).
 
